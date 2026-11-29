@@ -1,12 +1,10 @@
 /**
- * Cloudflare Pages Functions：把 /api/* 反向代理到后端，使前后端同域。
+ * Cloudflare Worker 入口。
  *
- * 同域之后：
- * - JSESSIONID 保持 SameSite=Lax 即可携带，无需 CORS、无需 SameSite=None
- * - 后端登录校验 Origin 时，浏览器发来的是本站 Origin，这里改写为后端 Origin 再转发
- * - 后端 Set-Cookie 若带 Domain，浏览器会因域名不匹配丢弃，这里统一剥离 Domain
+ * - /api/*：反向代理到后端（同域，Cookie 天然可用）
+ * - 其它路径：交给静态资源（SPA 回退由 wrangler.jsonc 的 not_found_handling 处理）
  *
- * 部署时在 Pages 项目的环境变量里配置 API_ORIGIN，例如 https://api.example.com
+ * 后端地址通过环境变量 API_ORIGIN 配置，例如 https://api.example.com（不要带 /api/v1）
  */
 
 const HOP_BY_HOP = [
@@ -26,7 +24,7 @@ const json = (status, payload) =>
     headers: { 'Content-Type': 'application/json; charset=utf-8' },
   })
 
-export async function onRequest({ request, env }) {
+async function proxy(request, env) {
   const origin = (env.API_ORIGIN || '').replace(/\/+$/, '')
   if (!origin) return json(503, { code: 'DEPENDENCY_UNAVAILABLE', message: 'API_ORIGIN 未配置' })
 
@@ -40,6 +38,7 @@ export async function onRequest({ request, env }) {
   const headers = new Headers(request.headers)
   headers.delete('host')
   for (const name of HOP_BY_HOP) headers.delete(name)
+  // 后端登录会校验同源 Origin，这里改写为后端自身来源
   headers.set('origin', target.origin)
   headers.set('x-forwarded-host', incoming.host)
   headers.set('x-forwarded-proto', incoming.protocol.replace(':', ''))
@@ -75,4 +74,12 @@ export async function onRequest({ request, env }) {
   }
 
   return new Response(upstream.body, { status: upstream.status, headers: responseHeaders })
+}
+
+export default {
+  async fetch(request, env) {
+    const { pathname } = new URL(request.url)
+    if (pathname.startsWith('/api/')) return proxy(request, env)
+    return env.ASSETS.fetch(request)
+  },
 }

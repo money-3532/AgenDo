@@ -1,8 +1,0 @@
-# Cloudflare Pages 配置（wrangler pages dev / deploy 使用）
-name = "agendo"
-pages_build_output_dir = "./dist"
-compatibility_date = "2026-11-01"
-
-# 本地 wrangler pages dev 的默认后端地址；线上请在 Pages 项目设置里配置 API_ORIGIN
-[vars]
-API_ORIGIN = "http://localhost:8080"

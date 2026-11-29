@@ -1,8 +1,0 @@
-# Cloudflare Pages：SPA 路由回退。
-# 只列出已知前端路由，避免 /* 兜底把 /api/* 也重写掉（反代由 functions/api/[[path]].js 处理）。
-/        /index.html  200
-/login   /index.html  200
-/todos   /index.html  200
-/todos/* /index.html  200
-/notes   /index.html  200
-/notes/* /index.html  200
