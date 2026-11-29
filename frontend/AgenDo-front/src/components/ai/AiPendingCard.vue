@@ -31,7 +31,7 @@ const ai = useAiStore()
   width: 320px;
   padding: var(--space-16) var(--space-16) var(--space-8);
   border-radius: var(--radius-16);
-  background: #fafbfd;
+  background: var(--color-bg-input);
   box-shadow: 0 12px 32px -8px rgba(38, 61, 89, 0.18);
 }
 

@@ -61,7 +61,7 @@ defineEmits(['select', 'hover', 'leave', 'toggle'])
   height: 13px;
   flex-shrink: 0;
   padding: 0;
-  border: 1px solid #a3b6ca;
+  border: 1px solid var(--color-border-today);
   border-radius: var(--radius-3);
   background: var(--color-bg-card);
   cursor: pointer;

@@ -217,6 +217,6 @@ const taskCount = computed(() => props.picker.tasks?.length || 0)
 }
 
 .button--primary:hover {
-  background: #4c6d90;
+  background: var(--color-brand-hover);
 }
 </style>

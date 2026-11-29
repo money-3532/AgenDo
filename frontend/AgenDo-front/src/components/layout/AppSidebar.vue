@@ -26,6 +26,8 @@ defineEmits([
   'create-context',
   'import-note',
   'import-note-todos',
+  'sign-out',
+  'settings',
 ])
 </script>
 
@@ -57,7 +59,12 @@ defineEmits([
       <button class="collapsed-action" type="button" aria-label="切换主题">
         <AppIcon name="sun" :size="18" />
       </button>
-      <UserAccount :user="user" class="sidebar__account" />
+      <UserAccount
+        :user="user"
+        class="sidebar__account"
+        @sign-out="$emit('sign-out')"
+        @settings="$emit('settings')"
+      />
     </template>
 
     <template v-else>
@@ -74,7 +81,7 @@ defineEmits([
       <TodayBriefing v-if="!context" :briefing="briefing" />
       <span class="sidebar__spacer" aria-hidden="true"></span>
       <ThemeSwitch />
-      <UserAccount :user="user" />
+      <UserAccount :user="user" @sign-out="$emit('sign-out')" @settings="$emit('settings')" />
     </template>
   </aside>
 </template>
@@ -117,7 +124,7 @@ defineEmits([
 }
 
 .new-entry:hover {
-  background: #4c6d90;
+  background: var(--color-brand-hover);
 }
 
 .new-entry__main {

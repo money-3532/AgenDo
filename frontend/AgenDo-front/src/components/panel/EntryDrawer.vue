@@ -521,13 +521,13 @@ const submit = () => {
 }
 
 .drawer__type--todo {
-  background: var(--color-tag-amber-bg);
-  color: var(--color-tag-amber-text);
+  background: var(--color-tag-green-bg);
+  color: var(--color-tag-green-text);
 }
 
 .drawer__type--note {
-  background: var(--color-tag-purple-bg);
-  color: var(--color-tag-purple-text);
+  background: var(--color-tag-amber-bg);
+  color: var(--color-tag-amber-text);
 }
 
 .drawer__spacer {
@@ -787,7 +787,7 @@ const submit = () => {
 
 .priority__chip--active {
   border-color: var(--color-brand);
-  background: #eef3f8;
+  background: var(--color-bg-hover);
   font-weight: var(--font-weight-medium);
   color: var(--color-brand);
 }
@@ -856,7 +856,7 @@ const submit = () => {
 
 .related__remove:hover {
   background: var(--color-border);
-  color: #b45454;
+  color: var(--color-danger-text);
   opacity: 1;
 }
 
@@ -918,7 +918,7 @@ const submit = () => {
 
 .drawer__delete:hover {
   background: var(--color-bg-page);
-  color: #b45454;
+  color: var(--color-danger-text);
 }
 
 .drawer__cancel {
@@ -941,6 +941,6 @@ const submit = () => {
 }
 
 .drawer__save:hover {
-  background: #4c6d90;
+  background: var(--color-brand-hover);
 }
 </style>

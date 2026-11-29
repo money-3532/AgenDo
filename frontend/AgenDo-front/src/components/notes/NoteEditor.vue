@@ -6,7 +6,6 @@ import NoteBlock from './NoteBlock.vue'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useCalendarStore } from '@/stores/calendar'
 import { updateEntry, importToTodos, removeFromTodos } from '@/api'
-import { tagStyle } from '@/utils/tags'
 import { TODAY_KEY, daysBetween, formatDateCN, formatTime, toDateKey } from '@/utils/date'
 
 const props = defineProps({
@@ -218,12 +217,6 @@ const onDocumentClick = (event) => {
           </ul>
         </template>
 
-        <p class="outline__label">标签</p>
-        <div class="outline__tags">
-          <span v-for="tag in note.tags || []" :key="tag.id" class="outline__tag" :style="tagStyle(tag)">
-            {{ tag.name }}
-          </span>
-        </div>
       </aside>
 
       <button
@@ -249,10 +242,6 @@ const onDocumentClick = (event) => {
             />
 
             <div class="doc__meta">
-              <span v-for="tag in note.tags || []" :key="tag.id" class="doc__tag" :style="tagStyle(tag)">
-                {{ tag.name }}
-              </span>
-              <span v-if="note.tags?.length" class="doc__dot" aria-hidden="true"></span>
               <span class="doc__meta-text">{{ updatedLabel }}</span>
               <span class="doc__dot" aria-hidden="true"></span>
               <span class="doc__author">
@@ -382,7 +371,7 @@ const onDocumentClick = (event) => {
   height: 16px;
   padding: 2px;
   border-radius: var(--radius-full);
-  background: #d7dee8;
+  background: var(--color-border);
   transition: background 0.15s ease;
 }
 
@@ -517,19 +506,6 @@ const onDocumentClick = (event) => {
   color: var(--color-text-muted);
 }
 
-.outline__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-5);
-  padding: 0 var(--space-8);
-}
-
-.outline__tag {
-  padding: var(--space-3) var(--space-7);
-  border-radius: var(--radius-4);
-  font-size: var(--font-size-10);
-}
-
 .note__outline-open {
   position: absolute;
   left: var(--space-6);
@@ -588,12 +564,6 @@ const onDocumentClick = (event) => {
   padding-top: var(--space-8);
   font-size: var(--font-size-10);
   color: var(--color-text-muted);
-}
-
-.doc__tag {
-  padding: var(--space-3) var(--space-7);
-  border-radius: var(--radius-4);
-  font-size: var(--font-size-10);
 }
 
 .doc__meta-text {

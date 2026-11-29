@@ -2,7 +2,6 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { formatTime } from '@/utils/date'
-import { tagStyle } from '@/utils/tags'
 
 const props = defineProps({
   days: { type: Array, default: () => [] },
@@ -95,7 +94,6 @@ const eventStyle = (entry) => {
   return {
     top: `${Math.max(0, spanTop(detail))}px`,
     height: `${spanHeight(detail)}px`,
-    ...(props.details[entry.id]?.tags?.[0] ? tagStyle(props.details[entry.id].tags[0]) : {}),
   }
 }
 
@@ -532,7 +530,7 @@ const onColumnClick = (dayKey, event) => {
   height: 13px;
   flex-shrink: 0;
   padding: 0;
-  border: 1px solid #a3b6ca;
+  border: 1px solid var(--color-border-today);
   border-radius: var(--radius-3);
   background: var(--color-bg-card);
   cursor: pointer;

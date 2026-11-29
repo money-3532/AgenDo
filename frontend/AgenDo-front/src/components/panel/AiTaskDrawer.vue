@@ -355,8 +355,8 @@ const pickPrompt = (item) => {
 }
 
 .step--waiting {
-  border-color: #e6d3ac;
-  background: #fffdf6;
+  border-color: var(--color-step-pending-border);
+  background: var(--color-step-pending-bg);
 }
 
 .step__head {
@@ -507,7 +507,7 @@ const pickPrompt = (item) => {
 }
 
 .ai-confirm:hover {
-  background: #4c6d90;
+  background: var(--color-brand-hover);
 }
 
 .composer {

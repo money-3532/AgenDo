@@ -170,7 +170,7 @@ const placeholder = computed(() => {
 
 .block__input--quote {
   padding-left: var(--space-12);
-  border-left: 2px solid #a8bdd4;
+  border-left: 2px solid var(--color-border-today);
   color: var(--color-text-secondary);
   font-style: normal;
 }
@@ -204,7 +204,7 @@ const placeholder = computed(() => {
   height: 15px;
   flex-shrink: 0;
   margin-top: 6px;
-  border: 1px solid #cbb995;
+  border: 1px solid var(--color-tag-amber-text);
   border-radius: var(--radius-4);
   color: var(--color-text-inverse);
 }

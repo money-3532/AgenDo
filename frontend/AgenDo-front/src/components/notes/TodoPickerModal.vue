@@ -274,6 +274,6 @@ const timeOf = (entry) => formatTime(props.details[entry.id]?.due_at)
 }
 
 .button--primary:hover {
-  background: #4c6d90;
+  background: var(--color-brand-hover);
 }
 </style>

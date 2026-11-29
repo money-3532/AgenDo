@@ -155,6 +155,6 @@ const views = [
 }
 
 .toolbar__new:hover {
-  background: #4c6d90;
+  background: var(--color-brand-hover);
 }
 </style>

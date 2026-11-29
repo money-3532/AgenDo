@@ -160,7 +160,7 @@ const confirm = () => {
 }
 
 .button--primary:hover:not(:disabled) {
-  background: #4c6d90;
+  background: var(--color-brand-hover);
 }
 
 .button--primary:disabled {

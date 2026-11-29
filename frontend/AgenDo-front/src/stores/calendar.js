@@ -29,6 +29,28 @@ const HOVER_HIDE_DELAY = 400
 let hoverHideTimer = 0
 let hoverPreviewHovered = false
 
+/** 侧栏宽度约束与持久化：与工作区最小宽度联动，避免挤压主内容 */
+/** 最小 240px，保证侧栏内文字不换行；最大 400px 且与工作区最小宽度联动 */
+export const SIDEBAR_MIN_WIDTH = 240
+const SIDEBAR_MAX_WIDTH = 400
+const SIDEBAR_WIDTH_KEY = 'agendo-sidebar-width'
+const WORKSPACE_MIN_WIDTH = 900
+
+export const clampSidebarWidth = (width, viewport = window.innerWidth) => {
+  const max = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, viewport - WORKSPACE_MIN_WIDTH))
+  return Math.min(max, Math.max(SIDEBAR_MIN_WIDTH, width))
+}
+
+const readSidebarWidth = () => {
+  try {
+    const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
+    if (Number.isFinite(saved) && saved > 0) return clampSidebarWidth(saved)
+  } catch {
+    /* 读取失败时使用默认值 */
+  }
+  return 300
+}
+
 export const useCalendarStore = defineStore('calendar', {
   state: () => ({
     loading: false,
@@ -36,14 +58,10 @@ export const useCalendarStore = defineStore('calendar', {
     cursor: new Date(),
     activeDate: TODAY_KEY,
     view: 'month',
-    sidebarWidth: 280,
-    sidebarHidden: false,
+    sidebarWidth: readSidebarWidth(),
     sidebarDragging: false,
-    filters: { tagId: null, type: null, includeCompleted: true },
     entries: [],
     details: {},
-    tags: [],
-    entryTags: [],
     overview: null,
     navCounts: { calendar: 0, todos: 0, notes: 0 },
     drawerEntry: null,
@@ -150,13 +168,6 @@ export const useCalendarStore = defineStore('calendar', {
       })
       return map
     },
-    activeTag() {
-      return this.filters.tagId ? this.tags.find((tag) => tag.id === this.filters.tagId) : null
-    },
-    listGroups: (state) => {
-      const keys = Object.keys(this.entriesByDate).sort()
-      return keys.map((key) => ({ dateKey: key, entries: this.entriesByDate[key] }))
-    },
   },
 
   actions: {
@@ -167,13 +178,9 @@ export const useCalendarStore = defineStore('calendar', {
         const data = await getCalendar({
           from,
           to,
-          tag_id: this.filters.tagId,
-          type: this.filters.type,
-          include_completed: this.filters.includeCompleted,
+          include_completed: true,
         })
         this.entries = data.entries
-        this.tags = data.tags
-        this.entryTags = data.entry_tags
         this.overview = data.overview
         this.navCounts = data.nav_counts
         this.details = this.buildDetails(data)
@@ -237,27 +244,6 @@ export const useCalendarStore = defineStore('calendar', {
       }
     },
 
-    setTag(tagId) {
-      this.filters.tagId = tagId
-      this.load()
-    },
-
-    setType(type) {
-      this.filters.type = type
-      this.load()
-    },
-
-    toggleIncludeCompleted() {
-      this.filters.includeCompleted = !this.filters.includeCompleted
-      this.load()
-    },
-
-    clearFilters() {
-      this.filters.tagId = null
-      this.filters.type = null
-      this.load()
-    },
-
     /** 往前 / 往后翻页：月视图按月，周视图按周，日视图按天 */
     async shift(offset) {
       if (this.view === 'week' || this.view === 'day') {
@@ -269,10 +255,6 @@ export const useCalendarStore = defineStore('calendar', {
         this.cursor = new Date(this.cursor.getFullYear(), this.cursor.getMonth() + offset, 1)
       }
       await this.load()
-    },
-
-    async shiftMonth(offset) {
-      await this.shift(offset)
     },
 
     async goToday() {

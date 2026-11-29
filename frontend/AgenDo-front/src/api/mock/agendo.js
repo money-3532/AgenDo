@@ -14,8 +14,6 @@ export const currentUser = {
   email: 'lin.yue@company.com',
 }
 
-export const users = [currentUser]
-
 const tagSeed = [
   { id: 'tag-work', name: '工作', color: '#4B719C' },
   { id: 'tag-personal', name: '个人', color: '#5F8774' },

@@ -1,3 +1,8 @@
+<script>
+// 记录本次会话是否已播放入场动画：侧栏收起 / 展开会卸载再挂载组件，避免重复播放
+let logoEnterPlayed = false
+</script>
+
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import lottie from 'lottie-web/build/player/lottie_light'
@@ -11,6 +16,8 @@ defineEmits(['toggle'])
 
 const logoRef = ref(null)
 let logoAnim = null
+// 入场动画在局部第 40.8 帧完成、彩色层从全局第 18 帧开始，因此第 59 帧是完整可见的静态画面
+const FREEZE_FRAME = 59
 
 onMounted(() => {
   logoAnim = lottie.loadAnimation({
@@ -20,12 +27,16 @@ onMounted(() => {
     autoplay: false,
     animationData: logoData,
   })
-  // 只播放彩色 logo 的入场段（白色段为深色底版本，浅色侧栏下不可见）
-  // 入场动画在局部第 40.8 帧完成、彩色层从全局第 18 帧开始，因此第 59 帧是完整可见的静态画面
-  const FREEZE_FRAME = 59
-  logoAnim.playSegments([18, 60], false)
+  // 已播放过则直接定格在最终画面，不再重播
+  if (logoEnterPlayed) {
+    logoAnim.goToAndStop(FREEZE_FRAME, true)
+    return
+  }
+  // 只播放入场段 [18, 60]；forceFlag 必须为 true，否则该段会追加在默认的 [0, 150] 之后，看起来像播了两次
+  logoAnim.playSegments([18, 60], true)
   // 动画结束后强制回到可见定格帧，避免停在段尾时图形被隐藏
   logoAnim.addEventListener('complete', () => {
+    logoEnterPlayed = true
     logoAnim.goToAndStop(FREEZE_FRAME, true)
   })
 })

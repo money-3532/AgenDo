@@ -1,21 +1,48 @@
 <script setup>
 import AppIcon from '@/components/ui/AppIcon.vue'
-import { ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
-defineProps({
+const props = defineProps({
   title: { type: String, default: '我的日程' },
   hint: { type: String, default: '' },
+  hints: { type: Array, default: null },
   search: { type: String, default: '搜索日程、待办与备忘' },
 })
 
+const ROTATE_INTERVAL = 10000
+
 const keyword = ref('')
+const hintIndex = ref(0)
+let rotateTimer = null
+
+const displayHint = computed(() => {
+  const list = props.hints
+  if (list && list.length) return list[hintIndex.value % list.length]
+  return props.hint || ''
+})
+
+onMounted(() => {
+  if (!props.hints || props.hints.length < 2) return
+  rotateTimer = setInterval(() => {
+    hintIndex.value = (hintIndex.value + 1) % props.hints.length
+  }, ROTATE_INTERVAL)
+})
+
+onBeforeUnmount(() => {
+  if (rotateTimer) clearInterval(rotateTimer)
+  rotateTimer = null
+})
 </script>
 
 <template>
   <header class="topbar">
     <div class="topbar__titles">
       <h1 class="topbar__title">{{ title }}</h1>
-      <p v-if="hint" class="topbar__hint">{{ hint }}</p>
+      <p v-if="displayHint" class="topbar__hint">
+        <Transition name="hint-fade" mode="out-in">
+          <span :key="displayHint">{{ displayHint }}</span>
+        </Transition>
+      </p>
     </div>
 
     <div class="topbar__tools">
@@ -68,6 +95,16 @@ const keyword = ref('')
   color: var(--color-text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.hint-fade-enter-active,
+.hint-fade-leave-active {
+  transition: opacity 0.35s ease;
+}
+
+.hint-fade-enter-from,
+.hint-fade-leave-to {
+  opacity: 0;
 }
 
 .topbar__tools {

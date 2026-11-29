@@ -105,7 +105,7 @@ const relatedTime = (item) => {
     @click="$emit('open', entry.id)"
   >
     <header class="preview__head">
-      <span class="preview__type">{{ entryTypeLabel(entry.type) }}</span>
+      <span class="preview__type" :class="`preview__type--${entry.type}`">{{ entryTypeLabel(entry.type) }}</span>
       <span class="preview__title">{{ entry.title }}</span>
       <span v-if="timeLabel" class="preview__time">{{ timeLabel }}</span>
     </header>
@@ -162,7 +162,7 @@ const relatedTime = (item) => {
   width: var(--hover-preview-width);
   padding: var(--space-12);
   border-radius: var(--radius-10);
-  background: #fdfdfe;
+  background: var(--color-bg-card);
   box-shadow: var(--shadow-hover);
   cursor: pointer;
 }
@@ -178,10 +178,23 @@ const relatedTime = (item) => {
   flex-shrink: 0;
   padding: var(--space-2) var(--space-5);
   border-radius: var(--radius-4);
-  background: var(--color-tag-purple-bg);
   font-size: var(--font-size-10);
   line-height: 1.3;
-  color: var(--color-tag-purple-text);
+}
+
+.preview__type--event {
+  background: var(--color-tag-blue-bg);
+  color: var(--color-tag-blue-text);
+}
+
+.preview__type--todo {
+  background: var(--color-tag-green-bg);
+  color: var(--color-tag-green-text);
+}
+
+.preview__type--note {
+  background: var(--color-tag-amber-bg);
+  color: var(--color-tag-amber-text);
 }
 
 .preview__title {
@@ -198,12 +211,12 @@ const relatedTime = (item) => {
   flex-shrink: 0;
   margin-left: auto;
   font-size: var(--font-size-10);
-  color: #97a5b4;
+  color: var(--color-text-muted);
 }
 
 .preview__divider {
   height: 1px;
-  background: #eff3f8;
+  background: var(--color-bg-hover);
 }
 
 .preview__related {
@@ -227,7 +240,7 @@ const relatedTime = (item) => {
   height: 13px;
   flex-shrink: 0;
   padding: 0;
-  border: 1px solid #a3b6ca;
+  border: 1px solid var(--color-border-today);
   border-radius: var(--radius-3);
   background: var(--color-bg-card);
   cursor: pointer;
@@ -259,7 +272,7 @@ const relatedTime = (item) => {
   padding: var(--space-4) var(--space-6);
   overflow: hidden;
   border-radius: var(--radius-5);
-  background: #fbf3e3;
+  background: var(--color-tag-amber-bg);
   font-size: var(--font-size-11);
   color: var(--color-tag-amber-text);
   white-space: nowrap;
@@ -290,7 +303,7 @@ const relatedTime = (item) => {
 .preview__event-time {
   margin-left: auto;
   font-size: var(--font-size-10);
-  color: #97a5b4;
+  color: var(--color-text-muted);
 }
 
 .preview__desc {
@@ -298,7 +311,7 @@ const relatedTime = (item) => {
   overflow: hidden;
   font-size: var(--font-size-11);
   line-height: 17px;
-  color: #778596;
+  color: var(--color-text-secondary);
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
 }

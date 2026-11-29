@@ -42,14 +42,6 @@ const items = [
 
   <div v-else class="nav nav--collapsed">
     <button
-      class="nav-icon"
-      type="button"
-      aria-label="智能任务工作台"
-      @click="$emit('select', 'ai')"
-    >
-      <AppIcon name="sparkles" :size="18" />
-    </button>
-    <button
       v-for="item in items"
       :key="item.key"
       class="nav-icon"
