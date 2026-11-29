@@ -11,8 +11,8 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    // Cloudflare Pages 部署在域名根路径；GitHub Pages 演示构建时注入 VITE_BASE=/AgenDo/
-    base: env.VITE_BASE || '/',
+    // Cloudflare Workers 部署在域名根路径，base 固定为根，避免残留的 VITE_BASE 把资源指到子路径
+    base: '/',
     plugins: [
       vue(),
       vueJsx(),

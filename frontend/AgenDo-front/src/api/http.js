@@ -13,7 +13,7 @@
 
 /**
  * API 基址。
- * - 同域反代（Cloudflare Pages Functions）：保持默认的 '/api/v1'，请求由 Functions 转发到后端
+ * - 同域反代（Cloudflare Worker）：保持默认的 '/api/v1'，请求由 Worker 转发到后端
  * - 直连其它域名：构建时注入 VITE_API_BASE_URL=https://api.example.com/api/v1
  */
 const BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/+$/, '')
