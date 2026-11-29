@@ -5,7 +5,7 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 defineProps({
   user: { type: Object, default: null },
 })
-const emit = defineEmits(['new-account', 'switch-account', 'sign-out'])
+const emit = defineEmits(['sign-out', 'settings'])
 
 const open = ref(false)
 const root = ref(null)
@@ -32,7 +32,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentPointe
       <span class="account__avatar">{{ user.short_name }}</span>
       <div class="account__info">
         <span class="account__name">{{ user.name }}</span>
-        <span class="account__workspace">{{ user.workspace }}</span>
+        <span v-if="user.workspace" class="account__workspace">{{ user.workspace }}</span>
       </div>
       <AppIcon name="chevrons-up-down" :size="14" class="account__switch" />
     </button>
@@ -42,15 +42,12 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentPointe
         <span class="account-pop__avatar">{{ user.short_name }}</span>
         <div class="account-pop__titles">
           <span class="account-pop__name">{{ user.name }}</span>
-          <span class="account-pop__workspace">{{ user.workspace }} · 免费版</span>
+          <span class="account-pop__workspace">{{ user.workspace ? `${user.workspace} · 免费版` : '免费版' }}</span>
         </div>
       </div>
       <span class="account-pop__divider" aria-hidden="true"></span>
-      <button class="account-pop__item" type="button" @click="emit('new-account'); close()">
-        新建账号
-      </button>
-      <button class="account-pop__item" type="button" @click="emit('switch-account'); close()">
-        切换账号
+      <button class="account-pop__item" type="button" @click="emit('settings'); close()">
+        设置
       </button>
       <button class="account-pop__item" type="button" @click="emit('sign-out'); close()">
         退出登录
@@ -175,7 +172,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentPointe
   display: block;
   height: 1px;
   margin: 0 var(--space-8) var(--space-4);
-  background: #eff3f8;
+  background: var(--color-bg-hover);
 }
 
 .account-pop__item {

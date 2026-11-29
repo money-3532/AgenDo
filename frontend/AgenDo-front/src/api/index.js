@@ -23,6 +23,8 @@ import {
   countEntries,
 } from './mock/agendo'
 import { TODAY_KEY, formatDateCN } from '@/utils/date'
+import { apiMode, login as httpLogin, fetchSession as httpFetchSession, logout as httpLogout } from './http'
+import { sessionToUser } from './mappers'
 
 /** mock 数据迁移：确保所有 entry 都有 related_refs / imported_dates / imported_to_todos 字段 */
 for (const entry of entries) {
@@ -62,23 +64,61 @@ const decorate = (entry) => {
   return { ...entry, detail: detail || null, tags: tagsOf(entry.id) }
 }
 
-const tagCounts = () => {
-  const counts = {}
-  for (const relation of entryTags) {
-    counts[relation.tag_id] = (counts[relation.tag_id] || 0) + 1
-  }
-  return counts
-}
-
 const NOW = new Date().toISOString()
 
-export const getCurrentUser = () => delay(currentUser)
+/** mock 模式下用本地标记模拟「Cookie 会话仍然有效」，刷新后仍能恢复登录态 */
+const MOCK_AUTH_KEY = 'agendo-mock-auth'
 
-export const login = ({ email, password } = {}) => {
-  if (!email || !password) {
-    return Promise.reject(new Error('请输入工作邮箱和密码'))
+const mockSession = () => ({
+  user: currentUser,
+  csrfToken: 'mock-csrf-token',
+  expiresAt: new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString(),
+})
+
+const readMockAuth = () => {
+  try {
+    return localStorage.getItem(MOCK_AUTH_KEY) === '1'
+  } catch {
+    return false
   }
-  return delay({ user: currentUser, token: 'mock-token' }, 300)
+}
+
+const writeMockAuth = (authorized) => {
+  try {
+    if (authorized) localStorage.setItem(MOCK_AUTH_KEY, '1')
+    else localStorage.removeItem(MOCK_AUTH_KEY)
+  } catch {
+    /* 隐私模式下写入失败时忽略 */
+  }
+}
+
+/** POST /session：登录，返回 { user, csrfToken, expiresAt }（不返回 token，会话在 Cookie 里） */
+export const login = async ({ username, password } = {}) => {
+  if (!username || !password) throw new Error('请输入登录名和密码')
+  if (apiMode === 'http') {
+    const session = await httpLogin(username, password)
+    return { user: sessionToUser(session), csrfToken: session.csrfToken, expiresAt: session.expiresAt }
+  }
+  await delay(null, 300)
+  writeMockAuth(true)
+  return mockSession()
+}
+
+/** GET /session：恢复会话（刷新页面时调用） */
+export const fetchSession = async () => {
+  if (apiMode === 'http') {
+    const session = await httpFetchSession()
+    return { user: sessionToUser(session), csrfToken: session.csrfToken, expiresAt: session.expiresAt }
+  }
+  if (!readMockAuth()) throw new Error('未登录')
+  return mockSession()
+}
+
+/** DELETE /session：登出，服务端会话随之失效 */
+export const logout = async () => {
+  if (apiMode === 'http') return httpLogout()
+  writeMockAuth(false)
+  return null
 }
 
 /** GET /calendar?from=&to=&view=&tag_id=&type=&include_completed= */
@@ -318,51 +358,47 @@ export const getSidebarSummary = () => {
       const bDetail = findDetail(calendar_event_details, 'entry_id', b.id)
       return (aDetail?.start_at || '').localeCompare(bDetail?.start_at || '')
     })
-  const nowTime = new Date().toTimeString().slice(0, 5)
-  const nextEvent =
-    todayEvents.find((entry) => {
-      const detail = findDetail(calendar_event_details, 'entry_id', entry.id)
-      return detail && detail.end_at.slice(11, 16) >= nowTime
-    }) || todayEvents[0]
-
-  const todayTodos = entries
-    .filter((entry) => entry.type === 'todo' && !entry.deleted_at && entryDateKey(entry) === TODAY_KEY)
+  // 今日日程里的待办：导入到今天的待办 + 日程条目关联的待办（去重）
+  const relatedTodoIds = new Set(
+    todayEvents.flatMap((entry) =>
+      (entry.related_refs || []).filter((ref) => ref.type === 'todo').map((ref) => ref.id),
+    ),
+  )
+  const scheduleTodos = entries
+    .filter((entry) => {
+      if (entry.type !== 'todo' || entry.deleted_at) return false
+      return (entry.imported_dates || []).includes(TODAY_KEY) || relatedTodoIds.has(entry.id)
+    })
     .sort((a, b) => {
       const aDetail = findDetail(todo_details, 'entry_id', a.id)
       const bDetail = findDetail(todo_details, 'entry_id', b.id)
       return (aDetail?.due_at || '').localeCompare(bDetail?.due_at || '')
     })
 
-  const todayNote = [...entries]
-    .reverse()
-    .find((entry) => entry.type === 'note' && !entry.deleted_at && entryDateKey(entry) === TODAY_KEY)
-
-  const nextEventDetail = nextEvent ? findDetail(calendar_event_details, 'entry_id', nextEvent.id) : null
-
   return delay({
     user: currentUser,
     nav_counts: countEntries(),
     tags,
-    tag_counts: tagCounts(),
     briefing: {
       date_label: formatDateCN(TODAY_KEY),
-      next_event: nextEvent
-        ? {
-            start_at: nextEventDetail.start_at,
-            end_at: nextEventDetail.end_at,
-            title: nextEvent.title,
-          }
-        : null,
+      events: todayEvents.map((entry) => {
+        const detail = findDetail(calendar_event_details, 'entry_id', entry.id)
+        return {
+          id: entry.id,
+          title: entry.title,
+          start_at: detail?.start_at || '',
+          end_at: detail?.end_at || '',
+        }
+      }),
       todo_progress: {
-        completed: todayTodos.filter((entry) => entry.completion_status === 'completed').length,
-        total: todayTodos.length,
+        completed: scheduleTodos.filter((entry) => entry.completion_status === 'completed').length,
+        total: scheduleTodos.length,
       },
-      todos: todayTodos.slice(0, 3).map((entry) => ({
+      todos: scheduleTodos.map((entry) => ({
         id: entry.id,
         title: entry.title,
         completed: entry.completion_status === 'completed',
       })),
-      note: todayNote ? { id: todayNote.id, title: todayNote.title } : null,
     },
   })
 }
@@ -372,7 +408,6 @@ export const getWorkspaceMeta = () =>
   delay({
     user: currentUser,
     tags,
-    tag_counts: tagCounts(),
     nav_counts: countEntries(),
     todo_lists,
   })
@@ -441,33 +476,8 @@ export const getNotes = () => {
   return delay({ entries: notes, note_blocks, tags, entry_tags: entryTags })
 }
 
-/** GET /notes/{id} */
-export const getNote = (id) => {
-  const entry = entries.find((item) => item.id === id)
-  if (!entry) return Promise.reject(new Error('NOT_FOUND'))
-  return delay({ entry: decorate(entry), blocks: blocksOf(id) }, 100)
-}
-
-const blocksOf = (id) => {
-  const own = note_blocks
-    .filter((block) => block.note_entry_id === id)
-    .sort((a, b) => a.sort_order - b.sort_order)
-  if (own.length) return own
-  const detail = findDetail(note_details, 'entry_id', id)
-  return [
-    {
-      id: `${id}-auto-1`,
-      note_entry_id: id,
-      block_type: 'text',
-      content: detail?.content_text || '',
-      checked: null,
-      indent: 0,
-      sort_order: 1,
-    },
-  ]
-}
-
 let blockSeq = 0
+
 /** PATCH /notes/blocks/{id} */
 export const updateNoteBlock = ({ id, content, checked } = {}) => {
   const block = note_blocks.find((item) => item.id === id)
@@ -505,18 +515,4 @@ export const deleteNoteBlock = (id) => {
   const index = note_blocks.findIndex((item) => item.id === id)
   if (index >= 0) note_blocks.splice(index, 1)
   return delay({ id }, 60)
-}
-
-/** POST /tags */
-let tagSeq = 0
-export const createTag = ({ name, color }) => {
-  const tag = {
-    id: `tag-new-${++tagSeq}`,
-    user_id: currentUser.id,
-    name,
-    color,
-    created_at: NOW,
-  }
-  tags.push(tag)
-  return delay(tag, 200)
 }

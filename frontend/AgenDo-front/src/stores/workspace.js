@@ -4,11 +4,12 @@ import {
   getTodos,
   getNotes,
   toggleTodo as apiToggleTodo,
-  createTag as apiCreateTag,
   importTasksToList,
   updateNoteBlock,
   addNoteBlock,
   deleteNoteBlock,
+  fetchSession,
+  logout as apiLogout,
 } from '@/api'
 
 let toastTimer = null
@@ -16,9 +17,9 @@ let toastTimer = null
 export const useWorkspaceStore = defineStore('workspace', {
   state: () => ({
     loading: false,
+    /** 会话：{ user, csrfToken, expiresAt }，登录态唯一来源（Cookie 由浏览器持有，前端不存 token） */
+    session: null,
     user: null,
-    tags: [],
-    tagCounts: {},
     counts: { calendar: 0, todos: 0, notes: 0 },
     todoLists: [],
     todos: [],
@@ -26,14 +27,14 @@ export const useWorkspaceStore = defineStore('workspace', {
     todoLinks: [],
     todoTags: {},
     notes: [],
-    notesLoading: false,
     noteBlocks: [],
-    tagModalVisible: false,
     listPicker: { visible: false, noteId: null, noteTitle: '', tasks: [], defaultListId: 'list-work' },
     toast: null,
   }),
 
   getters: {
+    isAuthenticated: (state) => !!state.session,
+    csrfToken: (state) => state.session?.csrfToken || null,
     pendingCountByList: (state) => {
       const counts = {}
       for (const list of state.todoLists) counts[list.id] = 0
@@ -44,20 +45,6 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
       return counts
     },
-    todosByList: (state) => {
-      const map = {}
-      for (const list of state.todoLists) map[list.id] = []
-      for (const link of state.todoLinks) {
-        const entry = state.todos.find((item) => item.id === link.entry_id)
-        if (!entry || !map[link.todo_list_id]) continue
-        map[link.todo_list_id].push(entry)
-      }
-      const sortByDue = (a, b) =>
-        (state.todoDetails[a.id]?.due_at || '').localeCompare(state.todoDetails[b.id]?.due_at || '')
-      Object.values(map).forEach((list) => list.sort(sortByDue))
-      return map
-    },
-    noteById: (state) => (id) => state.notes.find((note) => note.id === id) || null,
     blocksOf: (state) => (noteId) =>
       state.noteBlocks
         .filter((block) => block.note_entry_id === noteId)
@@ -65,6 +52,36 @@ export const useWorkspaceStore = defineStore('workspace', {
   },
 
   actions: {
+    /** 登录成功后写入会话（csrfToken / expiresAt 来自后端响应） */
+    setAuth({ user = null, csrfToken = null, expiresAt = null } = {}) {
+      this.user = user
+      this.session = user ? { user, csrfToken, expiresAt } : null
+    },
+
+    clearSession() {
+      this.user = null
+      this.session = null
+    },
+
+    /** 刷新页面后向后端确认会话（mock 模式读本地登录标记） */
+    async restoreSession() {
+      try {
+        const session = await fetchSession()
+        this.setAuth({ user: session.user, csrfToken: session.csrfToken, expiresAt: session.expiresAt })
+      } catch {
+        this.clearSession()
+      }
+    },
+
+    async logout() {
+      try {
+        await apiLogout()
+      } catch {
+        /* 服务端会话已失效时也要完成本地清理 */
+      }
+      this.clearSession()
+    },
+
     async bootstrap() {
       await Promise.all([this.refreshMeta(), this.loadTodos(), this.loadNotes()])
     },
@@ -72,8 +89,6 @@ export const useWorkspaceStore = defineStore('workspace', {
     async refreshMeta() {
       const data = await getWorkspaceMeta()
       this.user = data.user
-      this.tags = data.tags
-      this.tagCounts = data.tag_counts
       this.counts = data.nav_counts
       this.todoLists = [...data.todo_lists].sort((a, b) => a.sort_order - b.sort_order)
     },
@@ -94,22 +109,15 @@ export const useWorkspaceStore = defineStore('workspace', {
           tagsByEntry[relation.entry_id].push(tag)
         }
         this.todoTags = tagsByEntry
-        this.tags = data.tags
       } finally {
         this.loading = false
       }
     },
 
     async loadNotes() {
-      this.notesLoading = true
-      try {
-        const data = await getNotes()
-        this.notes = data.entries
-        this.noteBlocks = data.note_blocks
-        this.tags = data.tags
-      } finally {
-        this.notesLoading = false
-      }
+      const data = await getNotes()
+      this.notes = data.entries
+      this.noteBlocks = data.note_blocks
     },
 
     async toggleTodo(entryId) {
@@ -119,22 +127,6 @@ export const useWorkspaceStore = defineStore('workspace', {
       entry.completion_status = next ? 'completed' : 'pending'
       await apiToggleTodo(entryId, next)
       await this.refreshMeta()
-    },
-
-    openTagModal() {
-      this.tagModalVisible = true
-    },
-
-    closeTagModal() {
-      this.tagModalVisible = false
-    },
-
-    async createTag({ name, color }) {
-      if (!name.trim()) return
-      await apiCreateTag({ name: name.trim(), color })
-      await this.refreshMeta()
-      this.tagModalVisible = false
-      this.showToast(`标签「${name.trim()}」已创建`)
     },
 
     openListPicker({ noteId = null, noteTitle = '', tasks = [], defaultListId = 'list-work' }) {

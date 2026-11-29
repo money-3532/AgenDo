@@ -1,18 +1,16 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useCalendarStore } from '@/stores/calendar'
+import { useCalendarStore, clampSidebarWidth, SIDEBAR_MIN_WIDTH } from '@/stores/calendar'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useAiStore } from '@/stores/ai'
 import { createEntry, setEntryRelatedRefs, importToCalendar, removeFromCalendar, importToTodos, removeFromTodos } from '@/api'
 import { formatDateCN } from '@/utils/date'
 import AppSidebar from './AppSidebar.vue'
 import WorkspaceTopBar from './WorkspaceTopBar.vue'
-import AppIcon from '@/components/ui/AppIcon.vue'
 import EntryDrawer from '@/components/panel/EntryDrawer.vue'
 import AiTaskDrawer from '@/components/panel/AiTaskDrawer.vue'
 import EntryHoverPreview from '@/components/panel/EntryHoverPreview.vue'
-import TagCreateModal from '@/components/notes/TagCreateModal.vue'
 import ListPickerModal from '@/components/notes/ListPickerModal.vue'
 import TodoPickerModal from '@/components/notes/TodoPickerModal.vue'
 import NotePickerModal from '@/components/notes/NotePickerModal.vue'
@@ -29,64 +27,34 @@ const notePickerVisible = ref(false)
 const importModalVisible = ref(false)
 const importModalEntry = ref(null)
 
-/** 侧栏拖拽：默认 300，上限 400 且保证工作区至少 900，低于 200 直接收起 */
-const SIDEBAR_WIDTH = 300
-const SIDEBAR_MAX_WIDTH = 400
-const SIDEBAR_HIDE_THRESHOLD = 220
-const WORKSPACE_MIN_WIDTH = 900
-let collapseTimer = null
-const dragState = { active: false, startX: 0, startWidth: 0, width: 0, moved: false }
-
-const maxSidebarWidth = () => {
-  const viewport = typeof window === 'undefined' ? 1440 : window.innerWidth
-  return Math.max(SIDEBAR_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, viewport - WORKSPACE_MIN_WIDTH))
-}
-
-const clampSidebarWidth = (width) => Math.min(maxSidebarWidth(), Math.max(0, width))
-
-/** 拖拽下限锁在阈值，松手时再决定收起 */
-const clampDragWidth = (width) =>
-  Math.min(maxSidebarWidth(), Math.max(SIDEBAR_HIDE_THRESHOLD, width))
-
+/** 侧栏：宽度在 [200, min(400, 视口-900)] 之间拖拽调整，收起后变成 64px 图标栏 */
+const SIDEBAR_WIDTH_KEY = 'agendo-sidebar-width'
+const SIDEBAR_RAIL_WIDTH = 64
+const sidebarCollapsed = ref(false)
+const dragState = { active: false, startX: 0, startWidth: 0 }
 const sidebarStyle = computed(() => ({
-  width: `${cal.sidebarWidth}px`,
-  transition: cal.sidebarDragging ? 'none' : undefined,
+  width: sidebarCollapsed.value ? `${SIDEBAR_RAIL_WIDTH}px` : `${cal.sidebarWidth}px`,
+  transition: cal.sidebarDragging ? 'none' : 'width 0.18s ease',
 }))
 
-const clearCollapseTimer = () => {
-  if (!collapseTimer) return
-  clearTimeout(collapseTimer)
-  collapseTimer = null
+const toggleSidebar = () => {
+  sidebarCollapsed.value = !sidebarCollapsed.value
 }
 
-const hideSidebar = () => {
-  clearCollapseTimer()
-  cal.sidebarWidth = 0
-  collapseTimer = setTimeout(() => {
-    collapseTimer = null
-    if (!cal.sidebarDragging && cal.sidebarWidth === 0) cal.sidebarHidden = true
-  }, 140)
-}
-
-const revealSidebar = () => {
-  clearCollapseTimer()
-  cal.sidebarHidden = false
-  cal.sidebarWidth = 0
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      cal.sidebarWidth = SIDEBAR_WIDTH
-    })
-  })
+const persistSidebarWidth = () => {
+  try {
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(cal.sidebarWidth)))
+  } catch {
+    /* 隐私模式下写入失败时忽略 */
+  }
 }
 
 const onHandlePointerDown = (event) => {
   if (event.button !== 0) return
-  clearCollapseTimer()
   dragState.active = true
   dragState.startX = event.clientX
-  dragState.startWidth = cal.sidebarHidden ? 0 : cal.sidebarWidth
-  dragState.width = dragState.startWidth
-  dragState.moved = false
+  // 图标栏状态下起始宽度按 64 计算，向右拖出一段距离后跳回展开态
+  dragState.startWidth = sidebarCollapsed.value ? SIDEBAR_RAIL_WIDTH : cal.sidebarWidth
   cal.sidebarDragging = true
   event.currentTarget.setPointerCapture?.(event.pointerId)
 }
@@ -94,28 +62,17 @@ const onHandlePointerDown = (event) => {
 const onHandlePointerMove = (event) => {
   if (!dragState.active) return
   const delta = event.clientX - dragState.startX
-  if (Math.abs(delta) > 3) dragState.moved = true
 
-  // 隐藏态向右拖出：从默认宽度 280 开始，之后可继续调整
-  if (cal.sidebarHidden) {
-    if (!dragState.moved || delta <= 0) return
-    cal.sidebarHidden = false
+  // 从图标栏向右拖：跳出侧栏，再接续调整宽度
+  if (sidebarCollapsed.value) {
+    if (delta < 4) return
+    sidebarCollapsed.value = false
     dragState.startX = event.clientX
-    dragState.startWidth = SIDEBAR_WIDTH
-    dragState.width = SIDEBAR_WIDTH
-    cal.sidebarWidth = SIDEBAR_WIDTH
+    dragState.startWidth = cal.sidebarWidth
     return
   }
 
-  const raw = dragState.startWidth + delta
-  const next = clampDragWidth(raw)
-  // 触到上下限后重置锚点，回拉时立刻跟手
-  if (raw < SIDEBAR_HIDE_THRESHOLD || raw > maxSidebarWidth()) {
-    dragState.startX = event.clientX
-    dragState.startWidth = next
-  }
-  dragState.width = next
-  cal.sidebarWidth = next
+  cal.sidebarWidth = clampSidebarWidth(dragState.startWidth + delta)
 }
 
 const onHandlePointerUp = (event) => {
@@ -124,19 +81,12 @@ const onHandlePointerUp = (event) => {
   cal.sidebarDragging = false
   event.currentTarget.releasePointerCapture?.(event.pointerId)
 
-  // 未移动视为点击：隐藏 / 唤出
-  if (!dragState.moved) {
-    if (cal.sidebarHidden) revealSidebar()
-    else hideSidebar()
-    return
+  // 拖到最小宽度即收起为图标栏
+  if (!sidebarCollapsed.value && cal.sidebarWidth <= SIDEBAR_MIN_WIDTH) {
+    sidebarCollapsed.value = true
   }
-
-  // 停在阈值处松手即收起；阈值以上保持当前宽度
-  if (dragState.width <= SIDEBAR_HIDE_THRESHOLD) hideSidebar()
-  else cal.sidebarWidth = clampSidebarWidth(dragState.width)
+  persistSidebarWidth()
 }
-
-onBeforeUnmount(clearCollapseTimer)
 
 const navKey = computed(() => {
   if (route.name === 'todos') return 'todos'
@@ -150,6 +100,23 @@ const newEntryLabel = computed(() => {
   if (navKey.value === 'notes') return '新建笔记'
   return '新建日程'
 })
+
+/** 日程页标题下方轮播的句子 */
+const CALENDAR_HINTS = [
+  '把重要的事，放在合适的时间。',
+  '时间有限，只留给值得的事。',
+  '有序安排，是给自己的温柔。',
+  '先分清轻重，再奔赴日常。',
+  '掌控节奏，而非被时间推着走。',
+  '每一天，都有它该完成的事。',
+  '不必填满日程，只安排真心想做的。',
+  '好好规划，是为了从容生活。',
+  '要事不拖延，琐事不纠缠。',
+  '合理分配时光，慢慢靠近目标。',
+  '最好的效率，是懂得取舍。',
+  '规划不是束缚，是留出余地。',
+  '把精力，留给真正重要的选择。',
+]
 
 const page = computed(() => {
   if (navKey.value === 'todos') {
@@ -168,7 +135,8 @@ const page = computed(() => {
   }
   return {
     title: '我的日程',
-    hint: '把重要的事，放在合适的时间。',
+    hint: CALENDAR_HINTS[0],
+    hints: CALENDAR_HINTS,
     search: '搜索日程、待办与备忘',
   }
 })
@@ -212,6 +180,15 @@ const hoverPreviewData = computed(() => {
 
   return { ...cal.hoverPreview, detail: cal.details[entry.id], related }
 })
+
+const handleSignOut = async () => {
+  await ws.logout()
+  router.push('/login')
+}
+
+const handleSettings = () => {
+  ws.showToast('设置功能即将上线')
+}
 
 const handleNav = (key) => {
   if (key === 'ai') {
@@ -384,6 +361,8 @@ const handleToggleImportTodos = async (note) => {
 }
 
 onMounted(() => {
+  // 恢复的宽度需按当前视口重新约束，避免小屏下挤压工作区
+  cal.sidebarWidth = clampSidebarWidth(cal.sidebarWidth)
   ws.bootstrap()
   cal.loadSummary()
   ai.bootstrap()
@@ -393,15 +372,15 @@ onMounted(() => {
 <template>
   <div class="app-shell">
     <AppSidebar
-      v-if="!cal.sidebarHidden"
       :style="sidebarStyle"
+      :collapsed="sidebarCollapsed"
       :user="ws.user || cal.summary?.user"
       :briefing="cal.summary?.briefing"
       :counts="navCounts"
       :active-key="navKey"
       :context="sidebarContext"
       :new-label="newEntryLabel"
-      @toggle="hideSidebar"
+      @toggle="toggleSidebar"
       @new-entry="handleNewEntry"
       @select="handleNav"
       @open-ai="ai.openTask"
@@ -410,26 +389,30 @@ onMounted(() => {
       @create-context="handleCreateContext"
       @import-note="handleImportNote"
       @import-note-todos="handleToggleImportTodos"
+      @sign-out="handleSignOut"
+      @settings="handleSettings"
     />
 
     <div class="workspace">
-      <button
-        class="collapse-handle"
-        type="button"
-        :aria-label="cal.sidebarHidden ? '显示侧栏' : '收起侧栏'"
+      <div
+        class="splitter"
+        :class="{ 'splitter--active': cal.sidebarDragging }"
+        role="separator"
+        aria-orientation="vertical"
         title="拖动调整侧栏宽度"
         @pointerdown.prevent="onHandlePointerDown"
         @pointermove="onHandlePointerMove"
         @pointerup="onHandlePointerUp"
         @pointercancel="onHandlePointerUp"
       >
-        <AppIcon :name="cal.sidebarHidden ? 'chevron-right' : 'chevron-left'" :size="12" />
-      </button>
+        <span class="splitter__line" aria-hidden="true"></span>
+      </div>
 
       <WorkspaceTopBar
         v-if="navKey !== 'notes'"
         :title="page.title"
         :hint="page.hint"
+        :hints="page.hints"
         :search="page.search"
       />
 
@@ -464,8 +447,6 @@ onMounted(() => {
       @leave="cal.hideHoverPreview"
       @toggle="handlePreviewToggle"
     />
-
-    <TagCreateModal v-if="ws.tagModalVisible" @close="ws.closeTagModal" @create="ws.createTag" />
 
     <ListPickerModal
       v-if="ws.listPicker.visible"
@@ -525,29 +506,32 @@ onMounted(() => {
   height: 100%;
 }
 
-.collapse-handle {
+.splitter {
   position: absolute;
-  left: -1px;
-  top: 50%;
+  top: 0;
+  left: -6px;
   z-index: 20;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 36px;
-  transform: translateY(-50%);
-  border: 1px solid #dce4ee;
-  border-radius: var(--radius-7);
-  background: #f4f7fb;
-  color: var(--color-text-secondary);
-  box-shadow: 0 2px 6px rgba(38, 61, 89, 0.1);
+  width: 12px;
+  height: 100%;
   cursor: col-resize;
   touch-action: none;
   user-select: none;
 }
 
-.collapse-handle:hover {
-  color: var(--color-brand);
+.splitter__line {
+  width: 1px;
+  height: 100%;
+  background: var(--color-border);
+  transition: width 0.15s ease, background 0.15s ease;
+}
+
+.splitter:hover .splitter__line,
+.splitter--active .splitter__line {
+  width: 3px;
+  background: var(--color-brand);
 }
 
 .workspace__main {
