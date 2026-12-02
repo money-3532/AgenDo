@@ -14,10 +14,8 @@
 
   "observability": {
     "enabled": true
-  },
-
-  "vars": {
-    // 线上在 Workers 项目的变量里覆盖为真实后端地址（不要带 /api/v1）
-    "API_ORIGIN": "http://localhost:8080"
   }
+
+  // API_ORIGIN 不要写在这个文件里：一旦声明，每次 Git 部署都会把它覆盖回去。
+  // 统一在 Cloudflare 控制台的 Variables and secrets 维护（值不带 /api/v1）
 }
