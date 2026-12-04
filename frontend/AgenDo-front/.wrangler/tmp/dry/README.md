@@ -1,0 +1,1 @@
+This folder contains the built output assets for the worker "agendo" generated at 2026-11-29T08:02:26.090Z.

@@ -3,7 +3,7 @@ import { buildMonthCells } from '../utils/date'
 
 describe('buildMonthCells', () => {
   it('生成 2026 年 6 月的 5 行月历，并从周一开始', () => {
-    const cells = buildMonthCells({ year: 2026, month: 6 })
+    const cells = buildMonthCells({ year: 2026, month: 6, todayKey: '2026-06-18' })
 
     expect(cells).toHaveLength(35)
     expect(cells[0].key).toBe('2026-06-01')

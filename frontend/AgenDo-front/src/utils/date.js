@@ -8,7 +8,8 @@ export const toDateKey = (date) => {
 }
 
 /** 运行当天即「今天」，全站日期与相对时间都基于它计算 */
-export const TODAY_KEY = toDateKey(new Date())
+const businessDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' })
+export const TODAY_KEY = businessDate.format(new Date())
 
 export const parseDateKey = (key) => {
   const [year, month, day] = key.split('-').map(Number)
@@ -37,10 +38,15 @@ export const formatDateWithWeekday = (key) => `${formatDateCN(key)} · ${WEEKDAY
 export const formatMonthCN = (date) => `${date.getFullYear()}年${date.getMonth() + 1}月`
 
 export const formatTime = (value) => {
-  if (!value) return ''
+  if (!value || /^\d{4}-\d{2}-\d{2}$/.test(value)) return ''
   const date = new Date(value)
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+  if (Number.isNaN(date.getTime())) return ''
+  return businessClock.format(date)
 }
+
+const businessClock = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
 
 /** "14:00 — 15:00" */
 export const formatTimeRange = (start, end) => `${formatTime(start)} — ${formatTime(end)}`

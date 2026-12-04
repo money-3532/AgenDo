@@ -5,7 +5,7 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 defineProps({
   user: { type: Object, default: null },
 })
-const emit = defineEmits(['new-account', 'switch-account', 'sign-out'])
+const emit = defineEmits(['account-settings', 'switch-account', 'sign-out'])
 
 const open = ref(false)
 const root = ref(null)
@@ -46,8 +46,8 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentPointe
         </div>
       </div>
       <span class="account-pop__divider" aria-hidden="true"></span>
-      <button class="account-pop__item" type="button" @click="emit('new-account'); close()">
-        新建账号
+      <button class="account-pop__item" type="button" @click="emit('account-settings'); close()">
+        账号设置
       </button>
       <button class="account-pop__item" type="button" @click="emit('switch-account'); close()">
         切换账号

@@ -1,22 +1,23 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import { TODAY_KEY, formatDateCN, formatTime, formatTimeRange, toDateKey } from '@/utils/date'
+import { TODAY_KEY, formatDateCN, formatTime, toDateKey } from '@/utils/date'
 import { useAiStore } from '@/stores/ai'
+import { refKey } from '@/api'
 
 const props = defineProps({
   taskData: { type: Object, default: null },
   loading: { type: Boolean, default: false },
 })
-defineEmits(['close', 'confirm', 'cancel'])
+defineEmits(['close', 'confirm', 'cancel', 'open-entry'])
 
 const ai = useAiStore()
 const chatArea = ref(null)
 const menuOpen = ref(false)
+const showHistory = ref(false)
 
 const task = computed(() => props.taskData?.task || null)
 const steps = computed(() => props.taskData?.steps || [])
-const changes = computed(() => props.taskData?.changes || [])
 
 const scrollChat = async () => {
   await nextTick()
@@ -38,16 +39,15 @@ const createdLabel = computed(() => {
 })
 
 const stepState = (step) => {
-  if (step.status === 'completed') return 'done'
-  if (step.status === 'awaiting_confirmation') return 'waiting'
+  if (step.status === 'SUCCEEDED') return 'done'
+  if (step.statusLabel === '待你确认') return 'waiting'
   return 'pending'
 }
 
-const doneCount = computed(() => steps.value.filter((step) => step.status === 'completed').length)
-const confirmLabel = computed(() => `确认并修改 ${changes.value.length} 项目程`)
-
-const changeDate = (change) => formatDateCN(String(change.before_json?.start_at || '').slice(0, 10))
-const rangeOf = (json) => formatTimeRange(json?.start_at, json?.end_at)
+const doneCount = computed(() => steps.value.filter((step) => step.status === 'SUCCEEDED').length)
+const phase = computed(() => props.taskData?.operation?.phase)
+const phaseLabel = computed(() => ({ READY: '等待确认', RUNNING: '执行中', RECONCILING: '核实中', FINISHED: '已结束', DRAFT: '草稿' })[phase.value])
+const confirmLabel = computed(() => `确认执行 ${steps.value.length} 个步骤`)
 
 const prompts = [
   { icon: 'file-text', label: '分析这个文件' },
@@ -83,20 +83,44 @@ const pickPrompt = (item) => {
       </header>
 
       <div class="ai-drawer__body" :class="{ 'ai-drawer__body--loading': loading }">
-        <section class="instruction">
+        <section v-if="task && !showHistory" class="instruction">
           <span class="instruction__label">
             <AppIcon name="text-quote" :size="11" />
             你的原始指令
           </span>
           <p class="instruction__text">{{ task?.instruction }}</p>
         </section>
+        <section v-else class="instruction" aria-live="polite">
+          <p v-if="!ai.messages.length" class="instruction__text">输入你要处理的事项。</p>
+          <p v-for="message in ai.messages" :key="message.id" class="instruction__text">{{ message.text }}</p>
+        </section>
 
-        <div class="status-row">
-          <span class="status-pill">等待确认</span>
+        <div v-if="phase" class="status-row">
+          <span class="status-pill">{{ phaseLabel }}</span>
           <span class="status-row__text">已完成 {{ doneCount }} / {{ steps.length }} 步</span>
         </div>
 
-        <section class="plan">
+        <section v-if="ai.editingCandidates && ai.candidates.length" class="plan">
+          <header class="plan__head"><h3 class="plan__title">核对候选操作</h3></header>
+          <article v-for="candidate in ai.candidates" :key="candidate.stepId" class="step resource-form">
+            <label><input v-model="candidate.selected" type="checkbox" :disabled="loading" /> {{ candidate.label }}</label>
+            <p v-if="candidate.source" class="step__summary">
+              <span v-if="candidate.source.page">第 {{ candidate.source.page }} 页</span>
+              <span v-if="candidate.source.paragraph">第 {{ candidate.source.paragraph }} 段</span>
+              <span v-if="candidate.source.row">第 {{ candidate.source.row }} 行</span>
+              {{ candidate.source.excerpt }}
+            </p>
+            <label v-for="field in candidate.fields" :key="field.key">
+              {{ field.label }}
+              <input v-if="field.kind === 'boolean'" v-model="field.value" type="checkbox" :disabled="!candidate.selected || loading" />
+              <textarea v-else-if="field.kind === 'json'" v-model="field.value" rows="2" :disabled="!candidate.selected || loading"></textarea>
+              <input v-else v-model="field.value" :disabled="!candidate.selected || loading" />
+            </label>
+          </article>
+          <button type="button" class="ai-confirm" :disabled="loading" @click="ai.previewPlan">预览选中的操作</button>
+        </section>
+        <p v-if="ai.taskError" role="status">{{ ai.taskError }}</p>
+        <section v-if="steps.length && !ai.editingCandidates" class="plan">
           <header class="plan__head">
             <h3 class="plan__title">执行计划</h3>
             <span class="plan__note">先分析，后执行</span>
@@ -118,40 +142,41 @@ const pickPrompt = (item) => {
               </span>
               <span class="step__name">{{ step.operation }}</span>
               <span class="step__state">
-                {{ stepState(step) === 'done' ? '已完成' : stepState(step) === 'waiting' ? '待你确认' : '待执行' }}
+                {{ step.statusLabel }}
               </span>
             </header>
             <p v-if="step.tool" class="step__tool">调用工具：{{ step.tool }}</p>
+            <p v-if="step.details?.target" class="step__summary">{{ step.details.target }}</p>
+            <ul v-if="step.details?.lines.length" class="resource-list">
+              <li v-for="line in step.details.lines" :key="line.label">
+                <span>{{ line.label }} {{ line.before !== null ? line.before + ' → ' : '' }}{{ line.after }}</span>
+              </li>
+            </ul>
+            <button v-if="step.output?.target && refKey(step.output.target)" type="button" class="resource-button"
+              @click="$emit('open-entry', refKey(step.output.target))">打开结果</button>
             <p v-if="step.summary" class="step__summary">{{ step.summary }}</p>
           </article>
         </section>
 
-        <section class="changes">
-          <header class="changes__head">
-            <h3 class="changes__title">变更预览</h3>
-            <span class="changes__badge">无时间冲突</span>
-          </header>
-
-          <div class="changes__card">
-            <div v-for="(change, index) in changes" :key="change.id" class="change" :class="{ 'change--divided': index }">
-              <div class="change__head">
-                <span class="change__name">{{ change.target_entry?.title }}</span>
-                <span class="change__date">{{ changeDate(change) }}</span>
-              </div>
-              <p class="change__time">
-                <span>{{ rangeOf(change.before_json) }}</span>
-                <AppIcon name="arrow-right" :size="11" />
-                <span class="change__after">{{ rangeOf(change.after_json) }}</span>
-              </p>
-            </div>
-            <p class="changes__hint">
-              <AppIcon name="shield" :size="11" />
-              尚未修改任何日程，请检查后确认。
-            </p>
-          </div>
+        <div v-if="phase && !ai.editingCandidates" class="resource-toolbar">
+          <button v-if="phase === 'READY' || phase === 'DRAFT'" class="resource-button" type="button" :disabled="loading" @click="ai.editPlan">修订预览</button>
+          <button v-if="['RUNNING', 'RECONCILING', 'FINISHED'].includes(phase)" class="resource-button" type="button" :disabled="loading" @click="ai.openTask">核对结果</button>
+          <button v-if="taskData.canRetry" class="resource-button" type="button" :disabled="loading" @click="ai.retryPlan">重试未完成步骤</button>
+          <button v-if="taskData.operation?.undoAvailable" class="resource-button" type="button" :disabled="loading" @click="ai.previewUndo">预览撤销</button>
+        </div>
+        <section v-if="ai.undoDraft" class="plan">
+          <header class="plan__head"><h3 class="plan__title">撤销范围</h3></header>
+          <p v-if="!ai.undoDraft.steps.length">当前没有可撤销的步骤</p>
+          <ul class="resource-list">
+            <li v-for="step in ai.undoDraft.steps" :key="step.stepId">{{ step.summary }}</li>
+            <li v-for="(item, index) in ai.undoDraft.conflicts" :key="'conflict-' + index">{{ item.message }}</li>
+          </ul>
+          <button class="resource-button" type="button" :disabled="loading" @click="ai.undoDraft = null">取消</button>
+          <button class="resource-button resource-button--primary" type="button" :disabled="loading || !ai.undoDraft.steps.length" @click="ai.confirmUndo">确认撤销</button>
         </section>
 
-        <button class="ai-confirm" type="button" @click="$emit('confirm')">
+
+        <button v-if="phase === 'READY' && taskData.verified && !ai.editingCandidates" class="ai-confirm" type="button" :disabled="loading" @click="$emit('confirm')">
           <AppIcon name="check" :size="13" :stroke-width="2.4" />
           {{ confirmLabel }}
         </button>
@@ -169,7 +194,7 @@ const pickPrompt = (item) => {
           <button class="composer__icon" type="button" aria-label="添加内容" @click="menuOpen = !menuOpen">
             <AppIcon name="plus" :size="15" />
           </button>
-          <button class="composer__icon" type="button" aria-label="添加附件">
+          <button class="composer__icon" type="button" aria-label="添加附件" @click="ai.pickAttachment">
             <AppIcon name="paperclip" :size="15" />
           </button>
           <button class="composer__icon" type="button" aria-label="AI 辅助">
@@ -185,7 +210,7 @@ const pickPrompt = (item) => {
             class="composer__send"
             type="button"
             aria-label="发送"
-            :disabled="!ai.draft.trim() || ai.thinking"
+            :disabled="(!ai.draft.trim() && !ai.attachment) || ai.thinking"
             @click="ai.send()"
           >
             <AppIcon name="arrow-right" :size="14" />
@@ -193,15 +218,18 @@ const pickPrompt = (item) => {
         </label>
 
         <div class="composer__foot">
-          <button type="button" class="composer__link" @click="$emit('cancel')">终止任务</button>
-          <button type="button" class="composer__link">历史对话</button>
+          <button type="button" class="composer__link" :disabled="loading || !['READY', 'RUNNING', 'RECONCILING'].includes(phase)" @click="$emit('cancel')">终止任务</button>
+          <button type="button" class="composer__link" @click="showHistory = !showHistory">历史对话</button>
         </div>
       </footer>
     </aside>
   </div>
 </template>
 
+<style src="@/styles/resource-panel.css"></style>
 <style scoped>
+.step.resource-form { display: grid; align-items: start; }
+.step textarea { max-width: 100%; background: var(--color-bg-input); color: var(--color-text-primary); border: 1px solid var(--color-border-input); border-radius: var(--radius-8); }
 .ai-root {
   position: fixed;
   inset: 0;

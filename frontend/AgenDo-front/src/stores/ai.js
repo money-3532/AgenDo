@@ -1,144 +1,362 @@
 import { defineStore } from 'pinia'
-import { getAiAssistant, getAiTask } from '@/api'
+import { request } from '@/api/http'
 import { useWorkspaceStore } from '@/stores/workspace'
+import { useCalendarStore } from '@/stores/calendar'
+import { readChat, writeChat } from './chatHistory'
 
-let replyTimer = null
-
-const smartReply = (text) => {
-  if (text.includes('日程') || text.includes('会议')) {
-    return '我可以先把日程草稿列出来：明天 10:00 — 11:00「产品方案评审」，需要我确认时间冲突吗？'
-  }
-  if (text.includes('待办') || text.includes('任务')) {
-    return '我整理出 3 项待办，建议优先完成「整理用户访谈记录」，其余可以排到本周后半段。'
-  }
-  if (text.includes('笔记') || text.includes('总结')) {
-    return '已为你生成一段摘要，可以一键存成笔记，并保留来源条目的链接。'
-  }
-  return '收到，我会先给出执行计划，确认后再改动你的数据。'
+const operationPath = (id) => '/operations/' + encodeURIComponent(id)
+const actions = {
+  TODO_CREATE: '创建待办', TODO_UPDATE: '更新待办', TODO_DELETE: '移入待办回收箱', TODO_SET_STATE: '变更待办状态',
+  CALENDAR_CREATE: '创建日程', CALENDAR_UPDATE: '更新日程', CALENDAR_DELETE: '移入日程回收箱',
+  NOTE_CREATE: '创建备忘', NOTE_UPDATE: '更新备忘', NOTE_DELETE: '移入备忘回收箱',
+  ASSET_SAVE: '保存文件', ASSET_UPDATE: '更新文件', RELATION_CREATE: '建立关联', RELATION_DELETE: '解除关联',
 }
 
-/**
- * AI 会话的唯一数据源：AI 助手浮窗与智能任务工作台共用同一份消息、
- * 待确认任务与执行计划，避免两处各自维护历史。
- */
+const stepLabels = {
+  PENDING: '待执行', RUNNING: '执行中', SUCCEEDED: '已完成',
+  FAILED: '失败', UNKNOWN: '结果待核实', SKIPPED: '未执行',
+}
+const fieldLabels = {
+  title: '标题', description: '说明', deadline: '截止', priority: '优先级', reminder: '提醒',
+  date: '日期', startTime: '开始时间', endTime: '结束时间', location: '地点',
+  allDay: '全天', recurrence: '重复', body: '正文', status: '状态', action: '状态操作',
+  displayName: '文件名称', purpose: '用途', keywords: '关键词', inLibrary: '加入资料库', scope: '修改范围',
+  id: '目标编号', seriesId: '系列编号', occurrenceNo: '实例序号', revision: '目标版本',
+  uploadId: '上传文件编号', left: '关联一端', right: '关联另一端',
+}
+const scopeLabels = { THIS: '仅本次', THIS_AND_FOLLOWING: '本次及以后', ENTIRE_SERIES: '整个系列' }
+const valueLabel = value => {
+  if (value === null || value === undefined) return '无'
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  if (typeof value === 'object') return JSON.stringify(value)
+  return scopeLabels[value] || String(value)
+}
+const objectPaths = { TODO: '/todos/', CALENDAR: '/calendar/events/', NOTE: '/notes/', ASSET: '/assets/' }
+
+async function describeSteps(steps) {
+  return Promise.all(steps.map(async (step) => {
+    const { changes, revision, ...args } = step.args
+    const fields = changes || args
+    let before
+    const type = step.action.split('_')[0]
+    const path = typeof args.seriesId === 'string' && args.occurrenceNo
+      ? '/calendar/series/' + encodeURIComponent(args.seriesId) + '/occurrences/' + encodeURIComponent(args.occurrenceNo)
+      : objectPaths[type] && typeof args.id === 'string' ? objectPaths[type] + encodeURIComponent(args.id) : null
+    if (path) {
+      try { before = await request(path) } catch (error) {
+        if (error.status === 401) throw error
+      }
+    }
+    const lines = Object.entries(fields).map(([key, value]) => ({
+      label: fieldLabels[key] || key, before: before && key in before ? valueLabel(before[key]) : null, after: valueLabel(value),
+    }))
+    if (changes && args.scope) lines.unshift({ label: '修改范围', before: null, after: valueLabel(args.scope) })
+    return { stepId: step.stepId, action: step.action, target: before?.title || before?.displayName, lines }
+  }))
+}
+const stepFor = candidate => ({
+  stepId: candidate.stepId, action: candidate.action,
+  args: Object.fromEntries(candidate.fields.map(field => [field.key, field.kind === 'json' ? JSON.parse(field.value) : field.value])),
+  dependsOn: candidate.dependsOn,
+})
+function prepareCandidates(source) {
+  const candidates = source.filter(candidate => Object.hasOwn(actions, candidate.action))
+  const ids = new Map(candidates.map((candidate, index) => [candidate.clientId, 's' + (index + 1)]))
+  return candidates.map((candidate, index) => {
+    const fields = Object.entries(candidate.draft || {}).map(([key, value]) => ({
+      key, label: fieldLabels[key] || key,
+      kind: typeof value === 'boolean' ? 'boolean' : typeof value === 'string' ? 'text' : 'json',
+      value: typeof value === 'string' || typeof value === 'boolean' ? value : JSON.stringify(value),
+    }))
+    return {
+      stepId: 's' + (index + 1), action: candidate.action, label: actions[candidate.action], selected: true,
+      source: candidate.source, fields,
+      dependsOn: (candidate.dependsOn || []).map(id => ids.get(id) || id),
+    }
+  })
+}
+function taskData(operation, plan) {
+  const snapshot = plan.snapshot
+  const verified = snapshot?.planVersion === operation.planVersion && snapshot.fingerprint === operation.fingerprint
+  const steps = operation.steps.map((step) => {
+    const details = verified ? snapshot.description.find(item => item.stepId === step.stepId) : null
+    return {
+      id: step.stepId, operation: actions[details?.action] ?? step.stepId,
+      status: step.status, statusLabel: operation.phase === 'READY' ? '待你确认' : stepLabels[step.status],
+      summary: step.reason, output: step.output, details,
+    }
+  })
+  return {
+    task: { id: operation.id, instruction: plan.instruction },
+    operation, steps, verified,
+    canRetry: (operation.phase === 'FINISHED' && steps.some(step => ['FAILED', 'SKIPPED'].includes(step.status)))
+      || operation.phase === 'RECONCILING',
+  }
+}
+
 export const useAiStore = defineStore('ai', {
   state: () => ({
-    loading: false,
-    loaded: false,
-    messages: [],
-    pending: [],
-    queued: [],
-    thinking: false,
-    draft: '',
-    task: null,
-    taskLoading: false,
-    seq: 0,
+    messages: [], pending: [], queued: [], thinking: false, draft: '',
+    task: null, taskLoading: false, currentPlan: null, seq: 0, interactionId: null,
+    attachment: null, input: null, clarificationPrompt: '',
+    historyAccount: null, candidates: [], editingCandidates: false, previewIntent: null,
+    undoDraft: null, taskError: '', pollVersion: 0,
   }),
 
-  getters: {
-    pendingCount: (state) => state.pending.length,
-    planTask: (state) => state.task?.task || null,
-    planSteps: (state) => state.task?.steps || [],
-    planChanges: (state) => state.task?.changes || [],
-  },
+  getters: { pendingCount: (state) => state.pending.length },
 
   actions: {
-    async bootstrap() {
-      if (this.loaded || this.loading) return
-      this.loading = true
+    async loadHistory() {
+      const account = useWorkspaceStore().user?.id
+      if (!account || this.historyAccount === account) return
+      if (this.historyAccount) this.$reset()
+      this.historyAccount = account
+      if (!globalThis.indexedDB) return
       try {
-        const data = await getAiAssistant()
-        this.messages = data.messages
-        this.pending = data.pending
-        this.queued = data.queued
-        this.loaded = true
-      } finally {
-        this.loading = false
+        const history = await readChat(account)
+        if (this.historyAccount !== account || !history || this.messages.length) return
+        this.messages = history.messages
+        this.seq = this.messages.at(-1)?.id ?? 0
+        this.currentPlan = history.plan
+      } catch {
+        useWorkspaceStore().showToast('此浏览器无法读取助手历史')
       }
     },
 
     pushMessage(role, text) {
-      this.seq += 1
-      this.messages.push({ id: `msg-local-${this.seq}`, role, text })
+      this.messages.push({ id: ++this.seq, role, text })
+      if (this.historyAccount && globalThis.indexedDB) {
+        const history = JSON.parse(JSON.stringify({ messages: this.messages, plan: this.currentPlan }))
+        void writeChat(this.historyAccount, history).catch(() => {
+          useWorkspaceStore().showToast('此浏览器无法保存助手历史')
+        })
+      }
     },
 
-    reply(text, delay = 700) {
-      this.thinking = true
-      clearTimeout(replyTimer)
-      replyTimer = setTimeout(() => {
-        this.thinking = false
-        this.pushMessage('ai', text)
-      }, delay)
+    pickAttachment() {
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.accept = '.pdf,.docx,.png,.jpg,.jpeg'
+      input.onchange = () => {
+        this.attachment = input.files?.[0] ?? null
+        if (this.attachment) this.pushMessage('ai', '已选择文件：' + this.attachment.name)
+      }
+      input.click()
     },
 
-    /** 浮窗与工作台共用同一个输入草稿和发送入口 */
-    send(raw) {
+    async send(raw) {
       const text = (raw ?? this.draft).trim()
-      if (!text || this.thinking) return
-      this.pushMessage('user', text)
+      if ((!text && !this.attachment) || this.thinking) return
+      const prompt = text || '请分析所选文件'
+      const accountId = useWorkspaceStore().user?.id
+      this.pushMessage('user', prompt)
       this.draft = ''
-      this.reply(smartReply(text))
+      this.thinking = true
+      try {
+        this.interactionId ??= crypto.randomUUID()
+        const fullPrompt = this.clarificationPrompt ? this.clarificationPrompt + '\n补充：' + prompt : prompt
+        const body = { interactionId: this.interactionId, prompt: fullPrompt }
+        if (this.attachment) {
+          const upload = new FormData()
+          upload.set('file', this.attachment)
+          upload.set('interactionId', this.interactionId)
+          const staged = await request('/uploads', { method: 'POST', body: upload })
+          this.input = { type: 'UPLOAD', uploadId: staged.id }
+          this.attachment = null
+        }
+        if (this.input) body.input = this.input
+        const analysis = await request('/agent/analyze', { method: 'POST', body })
+        if (useWorkspaceStore().user?.id !== accountId) return
+        if (analysis.kind === 'CLARIFICATION') {
+          this.clarificationPrompt = fullPrompt
+          this.pushMessage('ai', analysis.questions?.map((question) => question.text).join('\n') || '请补充具体要求。')
+          return
+        }
+        this.interactionId = null
+        this.clarificationPrompt = ''
+        this.input = null
+        const candidates = prepareCandidates(analysis.candidates ?? [])
+        if (!candidates.length) {
+          this.pushMessage('ai', '没有可执行的候选操作。')
+          return
+        }
+        this.candidates = candidates
+        this.currentPlan = { instruction: fullPrompt }
+        this.task = { task: this.currentPlan, steps: [], operation: null }
+        this.editingCandidates = true
+        this.previewIntent = null
+        this.undoDraft = null
+        this.taskError = ''
+        this.pushMessage('ai', '已整理候选操作，可逐项核对后预览。')
+      } catch (error) {
+        if (useWorkspaceStore().user?.id === accountId) this.pushMessage('ai', error.message)
+      } finally {
+        if (useWorkspaceStore().user?.id === accountId) this.thinking = false
+      }
     },
 
     runQuickAction(key) {
-      const ws = useWorkspaceStore()
       if (key === 'analyze') {
-        this.pushMessage('user', '分析文件：六月用户访谈纪要.pdf')
-        this.reply('已读取文件，提取到 3 条要点：快速录入、跨端同步、希望在日历内直接完成待办。')
-        ws.showToast('文件已加入分析队列')
-      } else if (key === 'todo') {
-        ws.openListPicker({
-          noteTitle: 'AI 助手',
-          tasks: [{ content: '跟进访谈里提到的跨端同步问题', checked: false }],
-        })
-      } else if (key === 'schedule') {
-        this.pushMessage('user', '把「产品方案评审」生成到明天的日程')
-        this.reply('已生成日程草稿：6月19日 10:00 — 11:00「产品方案评审」，确认后即可写入日历。')
-      } else if (key === 'note') {
-        this.pushMessage('user', '提取这段对话为笔记')
-        this.reply('已提取笔记草稿「沟通要点」，包含 2 条任务块，可以在备忘笔记里继续编辑。')
+        this.pickAttachment()
+        return
       }
+      this.draft = { todo: '请把以下内容整理为待办：', schedule: '请根据以下内容创建日程：', note: '请根据以下内容创建备忘：' }[key] || ''
     },
 
-    confirmPending(task, accepted) {
-      this.pending = this.pending.filter((item) => item.id !== task.id)
-      if (accepted) {
-        this.pushMessage('ai', `已执行：${task.title}。可在 24 小时内撤销。`)
-        useWorkspaceStore().showToast('任务已执行')
-      } else {
-        this.pushMessage('ai', `已跳过：${task.title}。`)
-      }
+    async previewPlan() {
+      const plan = this.currentPlan
+      const operation = this.task?.operation
+      if (!this.candidates.length || this.taskLoading) return
+      await this.withTaskRequest(async () => {
+        const selected = this.candidates.filter(candidate => candidate.selected)
+        if (!selected.length) throw new Error('请至少选择一项要预览的操作')
+        const steps = selected.map(candidate => {
+          try { return stepFor(candidate) } catch { throw new Error('请检查「' + candidate.label + '」中的结构化内容') }
+        })
+        const ids = new Set(steps.map(step => step.stepId))
+        if (steps.some(step => step.dependsOn.some(id => !ids.has(id)))) throw new Error('请一并选择所需的前置操作')
+        const description = await describeSteps(steps)
+        const body = { steps }
+        if (operation && !['DRAFT', 'READY'].includes(operation.phase)) throw new Error('这个计划已开始处理，请重新分析')
+        const signature = JSON.stringify(body)
+        if (this.previewIntent?.signature !== signature) this.previewIntent = { signature, key: crypto.randomUUID() }
+        const result = operation
+          ? await request(operationPath(operation.id) + '/plan', { method: 'PUT', body: { ...body, revision: operation.revision } })
+          : await request('/operations', { method: 'POST', body, headers: { 'Idempotency-Key': this.previewIntent.key } })
+        if (this.currentPlan !== plan) return
+        this.currentPlan = {
+          id: result.id, instruction: plan.instruction,
+          snapshot: { planVersion: result.planVersion, fingerprint: result.fingerprint, description, steps },
+          candidates: JSON.parse(JSON.stringify(this.candidates)),
+        }
+        this.task = taskData(result, this.currentPlan)
+        this.editingCandidates = false
+        this.previewIntent = null
+        this.pushMessage('ai', '已生成执行计划，请核对后确认。')
+      })
     },
 
     async openTask() {
+      const plan = this.currentPlan
+      this.task = plan?.id && this.task?.operation?.id === plan.id ? this.task : { task: plan, steps: [], operation: null }
+      if (!plan?.id) return
+      await this.withTaskRequest(() => this.refreshOperation(plan))
+    },
+
+    editPlan() {
+      const plan = this.currentPlan
+      if (!plan) return
+      const candidates = plan.candidates || []
+      this.candidates = candidates[0]?.fields ? JSON.parse(JSON.stringify(candidates)) : prepareCandidates(candidates)
+      if (!this.candidates.length) {
+        this.taskError = '此计划缺少可核对的草稿，请重新发送指令。'
+        return
+      }
+      this.editingCandidates = true
+    },
+
+    closeTask() { this.task = null; this.undoDraft = null },
+
+    async withTaskRequest(action) {
+      if (this.taskLoading) return
       this.taskLoading = true
+      this.taskError = ''
+      try { await action() } catch (error) {
+        this.taskError = error.message
+      } finally { this.taskLoading = false }
+    },
+
+    async refreshOperation(plan = this.currentPlan) {
+      const result = await request(operationPath(plan.id))
+      if (this.currentPlan === plan && this.task) this.task = taskData(result, plan)
+      return result
+    },
+
+    async watchOperation(plan) {
+      const account = useWorkspaceStore().user?.id
+      const run = ++this.pollVersion
       try {
-        this.task = await getAiTask('ai-task-1')
-      } finally {
-        this.taskLoading = false
+        for (let attempt = 0; attempt < 24; attempt += 1) {
+          if (this.pollVersion !== run || this.currentPlan !== plan || useWorkspaceStore().user?.id !== account) return
+          const result = await this.refreshOperation(plan)
+          if (result.phase === 'FINISHED') {
+            await Promise.all([useWorkspaceStore().bootstrap(), useCalendarStore().load()])
+            return
+          }
+          await new Promise(resolve => setTimeout(resolve, 500))
+        }
+      } catch (error) {
+        if (this.pollVersion === run && this.currentPlan === plan) this.taskError = error.message
       }
     },
 
-    closeTask() {
-      this.task = null
+    async confirmPlan() {
+      const operation = this.task?.operation
+      if (operation?.phase !== 'READY' || !this.task.verified || this.editingCandidates) return
+      const { id, revision, planVersion, fingerprint } = operation
+      await this.withTaskRequest(async () => {
+        await request(operationPath(id) + '/confirm', { method: 'POST', body: { revision, planVersion, fingerprint } })
+        void this.watchOperation(this.currentPlan)
+      })
     },
 
-    /** 工作台确认执行：同步更新计划步骤、待确认任务和共享对话 */
-    confirmPlan() {
-      if (!this.task) return
-      const changes = this.task.changes.length
-      const pendingCount = this.pending.length
-      this.pending = []
-      this.task = {
-        ...this.task,
-        steps: this.task.steps.map((step) => ({ ...step, status: 'completed' })),
-      }
-      this.pushMessage(
-        'ai',
-        `已执行任务计划：完成 ${changes} 项日程调整${pendingCount ? `、${pendingCount} 项待确认任务` : ''}，可在 24 小时内撤销。`,
-      )
-      useWorkspaceStore().showToast('任务计划已执行')
-      this.closeTask()
+    async stopPlan() {
+      const operation = this.task?.operation
+      if (!operation || !['READY', 'RUNNING', 'RECONCILING'].includes(operation.phase)) return
+      await this.withTaskRequest(async () => {
+        await request(operationPath(operation.id) + '/stop', { method: 'POST', body: { revision: operation.revision } })
+        void this.watchOperation(this.currentPlan)
+      })
     },
+
+    async retryPlan() {
+      const operation = this.task?.operation
+      if (!operation || !this.task.canRetry) return
+      await this.withTaskRequest(async () => {
+        try {
+          await request(operationPath(operation.id) + '/retry', {
+            method: 'POST', body: { revision: operation.revision, planVersion: operation.planVersion },
+          })
+        } catch (error) {
+          await this.refreshOperation()
+          if (error.code !== 'RESULT_PENDING') throw error
+          this.taskError = '部分步骤结果仍待核实。'
+        }
+        void this.watchOperation(this.currentPlan)
+      })
+    },
+
+    async previewUndo() {
+      const operation = this.task?.operation
+      if (!operation?.undoAvailable) return
+      await this.withTaskRequest(async () => {
+        const result = await request(operationPath(operation.id) + '/undo-preview', {
+          method: 'POST', body: { revision: operation.revision },
+        })
+        this.undoDraft = result
+        await this.refreshOperation()
+      })
+    },
+
+    async confirmUndo() {
+      if (!this.undoDraft?.steps.length) return
+      const { revision, undoBatchId, fingerprint } = this.undoDraft
+      const id = this.task.operation.id
+      await this.withTaskRequest(async () => {
+        try {
+          await request(operationPath(id) + '/undo-confirm', { method: 'POST', body: { revision, undoBatchId, fingerprint } })
+        } catch (error) {
+          this.undoDraft = null
+          await this.refreshOperation()
+          throw error
+        }
+        this.undoDraft = null
+        const latest = await this.refreshOperation()
+        this.taskError = latest.undoAvailable ? '已处理此次撤销，请重新查看剩余可撤销范围。' : '撤销已处理，请查看相关条目。'
+        await Promise.all([useWorkspaceStore().bootstrap(), useCalendarStore().load()])
+      })
+    },
+
+    confirmPending() {},
   },
 })

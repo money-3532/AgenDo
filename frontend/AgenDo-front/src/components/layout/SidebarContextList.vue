@@ -1,17 +1,13 @@
 <script setup>
-import { computed } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import TooltipText from '@/components/ui/TooltipText.vue'
 import { TODAY_KEY, formatRelativeTime, formatTime } from '@/utils/date'
 
-const props = defineProps({
+defineProps({
   context: { type: Object, default: null },
 })
 
-defineEmits(['select-note', 'select-list', 'create', 'import-note', 'import-note-todos'])
-
-const isNotes = computed(() => props.context?.kind === 'notes')
-const title = computed(() => (isNotes.value ? '笔记目录' : '待办清单'))
+defineEmits(['select-note', 'import-note'])
 
 const noteStamp = (note) => {
   const value = note.updated_at || note.created_at || ''
@@ -24,19 +20,10 @@ const noteStamp = (note) => {
 <template>
   <section v-if="context" class="context">
     <header class="context__head">
-      <span class="context__title">{{ title }}</span>
-      <button
-        v-if="!isNotes"
-        class="context__add"
-        type="button"
-        :aria-label="`新建${title}`"
-        @click="$emit('create', context.kind)"
-      >
-        <AppIcon name="plus" :size="13" />
-      </button>
+      <span class="context__title">笔记目录</span>
     </header>
 
-    <ul v-if="isNotes" class="context__list">
+    <ul class="context__list">
       <li v-for="note in context.items" :key="note.id" class="note-item">
         <button
           class="note-row"
@@ -49,45 +36,16 @@ const noteStamp = (note) => {
         </button>
         <button
           class="note-row__import"
-          :class="{ 'note-row__import--active': note.imported_dates && note.imported_dates.length }"
           type="button"
-          :aria-label="`导入「${note.title}」到日程`"
-          :title="note.imported_dates && note.imported_dates.length ? `已导入到日程（${note.imported_dates.length}）` : '导入到日程'"
+          :aria-label="`将「${note.title}」安排到日历`"
+          title="安排到日历"
           @click.stop="$emit('import-note', note)"
         >
           <AppIcon name="import" :size="12" />
         </button>
-        <button
-          class="note-row__import"
-          :class="{ 'note-row__import--active': note.imported_to_todos }"
-          type="button"
-          :aria-label="`导入「${note.title}」到待办中心`"
-          :title="note.imported_to_todos ? '已导入到待办中心（点击移除）' : '导入到待办中心'"
-          @click.stop="$emit('import-note-todos', note)"
-        >
-          <AppIcon name="square-check" :size="12" />
-        </button>
       </li>
     </ul>
 
-    <ul v-else class="context__list">
-      <li v-for="list in context.items" :key="list.id">
-        <button
-          class="context-row"
-          :class="{ 'context-row--active': context.activeId === list.id }"
-          type="button"
-          @click="$emit('select-list', list.id)"
-        >
-          <span class="context-row__icon" :style="{ color: list.color }">
-            <AppIcon name="folder" :size="13" />
-          </span>
-          <span class="context-row__text">
-            <TooltipText class="context-row__name" :text="list.name" />
-          </span>
-          <span class="context-row__count">{{ context.counts?.[list.id] ?? 0 }}</span>
-        </button>
-      </li>
-    </ul>
   </section>
 </template>
 
