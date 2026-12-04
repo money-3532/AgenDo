@@ -8,7 +8,7 @@ const props = defineProps({
   lists: { type: Array, default: () => [] },
   counts: { type: Object, default: () => ({}) },
 })
-const emit = defineEmits(['close', 'confirm'])
+defineEmits(['close', 'confirm'])
 
 const keyword = ref('')
 const selectedId = ref('list-work')
