@@ -256,14 +256,17 @@ const ensureRelatedRefs = () => {
   }
 }
 
-/** 统一持久化 refs：同时写 drawerEntry + mock 源 + cal.entries 副本（三者同步） */
+/** 统一持久化 refs：draft 随保存一起提交，已存在条目立即写 /relations */
 const persistRefs = (newRefs) => {
   if (!cal.drawerEntry) return
   cal.drawerEntry.related_refs = newRefs
-  setEntryRelatedRefs(cal.drawerEntry.id, newRefs)
   // 同步更新 cal.entries 里的对应对象（entriesByDate 是 getter，会自动跟上）
   const mirror = cal.entries.find((e) => e.id === cal.drawerEntry.id)
   if (mirror) mirror.related_refs = newRefs
+  if (cal.drawerEntry.id === 'draft') return
+  setEntryRelatedRefs(cal.drawerEntry.id, newRefs, cal.drawerEntry.type).catch(() => {
+    ws.showToast('关联更新失败，请稍后重试')
+  })
 }
 
 const handleRelatedConfirm = (ids) => {

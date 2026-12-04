@@ -14,7 +14,7 @@ defineEmits(['select', 'hover', 'leave', 'toggle'])
     role="button"
     tabindex="0"
     :title="entry.title"
-    @click="$emit('select', entry.id)"
+    @click.stop="$emit('select', entry.id)"
     @keydown.enter.prevent="$emit('select', entry.id)"
     @keydown.space.prevent="$emit('select', entry.id)"
     @mouseenter="$emit('hover', entry, $event)"

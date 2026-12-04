@@ -1,18 +1,16 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import NoteBlock from './NoteBlock.vue'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useCalendarStore } from '@/stores/calendar'
-import { updateEntry, importToTodos, removeFromTodos } from '@/api'
+import { getRelatedEntries, updateEntry, importToTodos, removeFromTodos } from '@/api'
 import { TODAY_KEY, daysBetween, formatDateCN, formatTime, toDateKey } from '@/utils/date'
 
 const props = defineProps({
   note: { type: Object, required: true },
 })
 
-const router = useRouter()
 const ws = useWorkspaceStore()
 const cal = useCalendarStore()
 const title = ref(props.note.title)
@@ -45,25 +43,26 @@ const updatedLabel = computed(() => {
 const authorName = computed(() => ws.user?.name || '林悦')
 const authorInitial = computed(() => ws.user?.short_name || authorName.value.slice(0, 1))
 
-/** 相关笔记：按共同标签挑选待办 / 日程 / 笔记各一条 */
-const relatedItems = computed(() => {
-  const tagIds = (props.note.tags || []).map((tag) => tag.id)
-  if (!tagIds.length) return []
-  const shares = (tags) => (tags || []).some((tag) => tagIds.includes(tag.id))
-  const items = []
-  const todo = ws.todos.find((entry) => shares(ws.todoTags[entry.id]))
-  if (todo) items.push({ kind: 'todo', icon: 'square-check', label: '待办', title: todo.title, id: todo.id })
-  const event = cal.entries.find((entry) => entry.type === 'event' && shares(cal.details[entry.id]?.tags))
-  if (event) items.push({ kind: 'event', icon: 'calendar', label: '日程', title: event.title, id: event.id })
-  const note = ws.notes.find((item) => item.id !== props.note.id && shares(item.tags))
-  if (note) items.push({ kind: 'note', icon: 'sticky-note', label: '笔记', title: note.title, id: note.id })
-  return items
-})
+/** 相关日程 / 相关待办：来自真实关联（显式关联或从笔记任务块导入） */
+const relatedEvents = ref([])
+const relatedTodos = ref([])
+
+const loadRelated = async () => {
+  try {
+    const rows = await getRelatedEntries(props.note.id, 'note')
+    relatedEvents.value = rows.filter((item) => item.type === 'event')
+    relatedTodos.value = rows.filter((item) => item.type === 'todo')
+  } catch {
+    relatedEvents.value = []
+    relatedTodos.value = []
+  }
+}
 
 watch(
   () => props.note.id,
   () => {
     title.value = props.note.title
+    loadRelated()
   },
 )
 
@@ -74,8 +73,12 @@ watch(
   },
 )
 
+// 从笔记任务块导入待办后，待办数量变化，刷新相关列表
+watch(() => ws.todos.length, loadRelated)
+
 onMounted(() => {
   if (!cal.entries.length) cal.load()
+  loadRelated()
   document.addEventListener('mousedown', onDocumentClick)
 })
 onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentClick))
@@ -84,7 +87,7 @@ const saveTitle = async () => {
   const next = title.value.trim() || '未命名笔记'
   title.value = next
   if (next === props.note.title) return
-  await updateEntry(props.note.id, { title: next })
+  await updateEntry(props.note.id, { type: 'note', revision: props.note.version, title: next })
   await ws.loadNotes()
 }
 
@@ -129,10 +132,6 @@ const scrollToBlock = (blockId) => {
 }
 
 const selectRelated = (item) => {
-  if (item.kind === 'note') {
-    router.push(`/notes/${item.id}`)
-    return
-  }
   cal.openEntry(item.id)
 }
 
@@ -205,13 +204,25 @@ const onDocumentClick = (event) => {
           </li>
         </ul>
 
-        <template v-if="relatedItems.length">
-          <p class="outline__label">相关笔记</p>
+        <template v-if="relatedEvents.length">
+          <p class="outline__label">相关日程</p>
           <ul class="outline__related">
-            <li v-for="item in relatedItems" :key="`${item.kind}-${item.id}`">
+            <li v-for="item in relatedEvents" :key="item.id">
               <button class="outline__item outline__item--related" type="button" @click="selectRelated(item)">
-                <AppIcon :name="item.icon" :size="11" />
-                <span>{{ item.label }} · {{ item.title }}</span>
+                <AppIcon name="calendar" :size="11" />
+                <span>日程 · {{ item.title }}</span>
+              </button>
+            </li>
+          </ul>
+        </template>
+
+        <template v-if="relatedTodos.length">
+          <p class="outline__label">相关待办</p>
+          <ul class="outline__related">
+            <li v-for="item in relatedTodos" :key="item.id">
+              <button class="outline__item outline__item--related" type="button" @click="selectRelated(item)">
+                <AppIcon name="square-check" :size="11" />
+                <span>待办 · {{ item.title }}</span>
               </button>
             </li>
           </ul>

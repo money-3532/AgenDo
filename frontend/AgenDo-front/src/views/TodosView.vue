@@ -153,7 +153,7 @@ const groups = computed(() => {
   })
 })
 
-const tagList = (entry) => ws.todoTags[entry.id] || []
+const dueDate = (entry) => (dueKey(entry) ? formatDateCN(dueKey(entry)) : '')
 
 const progress = computed(() => {
   const list = scopeTodos.value
@@ -420,13 +420,9 @@ const handleRemoveNoteFromTodos = async (note) => {
                       dueTime(entry)
                     }}</span>
                     <span v-else class="todo-row__aside">
-                      <template v-if="entry.completion_status === 'completed'">{{
-                        tagList(entry)[0]?.name
-                      }}</template>
-                      <template v-else-if="dueKey(entry) === TODAY_KEY"
-                        >{{ tagList(entry)[0]?.name }} · {{ dueTime(entry) }}</template
-                      >
-                      <template v-else>{{ tagList(entry)[0]?.name }}</template>
+                      <template v-if="entry.completion_status === 'completed'">已完成</template>
+                      <template v-else-if="dueKey(entry) === TODAY_KEY">{{ dueTime(entry) }}</template>
+                      <template v-else>{{ dueDate(entry) }}</template>
                     </span>
 
                     <button

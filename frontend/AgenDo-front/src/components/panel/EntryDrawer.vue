@@ -54,7 +54,6 @@ const draft = reactive({
   description: '',
   isAllDay: false,
   completed: false,
-  tags: [],
   dateLabel: '',
   dateShort: '',
   timeLabel: '',
@@ -69,10 +68,11 @@ const draft = reactive({
   priority: 'normal',
 })
 
-/** 把 entry.related_refs 解析成完整条目（混排待办+笔记） */
+/** 把 entry.related_refs 解析成完整条目（待办 + 备忘，同类型不允许互相关联） */
 const relatedItems = computed(() => {
   const refs = props.entry?.related_refs || []
   return refs
+    .filter((ref) => ref.type !== props.entry?.type)
     .map((ref) => {
       if (ref.type === 'todo') {
         const item = ws.todos.find((t) => t.id === ref.id)
@@ -123,7 +123,6 @@ watch(
     draft.description = entry.description || detail.content_text || ''
     draft.isAllDay = Boolean(detail.is_all_day)
     draft.completed = entry.completion_status === 'completed'
-    draft.tags = [...(entry.tags || [])]
     draft.dateKey = String(base).slice(0, 10)
     draft.dateLabel = formatDateWithWeekday(draft.dateKey)
     draft.dateShort = formatDateCN(draft.dateKey)
@@ -220,7 +219,6 @@ const submit = () => {
   emit('save', {
     title: draft.title,
     description: draft.description,
-    tags: draft.tags,
     priority: draft.priority,
     completionStatus: draft.completed ? 'completed' : 'pending',
   })
@@ -355,6 +353,7 @@ const submit = () => {
             <span>关联条目</span>
             <div class="tags__head-actions">
               <button
+                v-if="entry.type !== 'todo'"
                 class="tags__add"
                 type="button"
                 aria-label="添加待办"
@@ -364,6 +363,7 @@ const submit = () => {
                 <AppIcon name="square-check" :size="12" />
               </button>
               <button
+                v-if="entry.type !== 'note'"
                 class="tags__add"
                 type="button"
                 aria-label="添加备忘"
