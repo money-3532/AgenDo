@@ -12,9 +12,7 @@ import TimeGridView from '@/components/calendar/TimeGridView.vue'
 const store = useCalendarStore()
 const ws = useWorkspaceStore()
 
-onMounted(() => {
-  store.load()
-})
+onMounted(() => store.load())
 
 /** 勾选日历中的待办后同步工作区与日历副本，避免两处状态不一致 */
 const handleToggleTodo = async (id) => {

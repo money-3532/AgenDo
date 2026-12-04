@@ -28,6 +28,7 @@ const PRIORITY_OPTIONS = [
 const STATUS_OPTIONS = [
   { value: 'pending', label: '未完成' },
   { value: 'completed', label: '已完成' },
+  { value: 'canceled', label: '已取消' },
   { value: 'overdue', label: '已逾期' },
 ]
 

@@ -1,226 +1,215 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import { useWorkspaceStore } from '@/stores/workspace'
-import { formatDateCN, formatDateWithWeekday, formatTime, TODAY_KEY } from '@/utils/date'
+import { checkEventConflicts, changeTodoState, readEntry } from '@/api/entries'
+import { formatTime, TODAY_KEY } from '@/utils/date'
 import { entryTypeLabel } from '@/utils/tags'
-
-const ws = useWorkspaceStore()
 
 const props = defineProps({
   entry: { type: Object, default: null },
-  loading: { type: Boolean, default: false },
+  loading: Boolean,
+  saveEntry: { type: Function, required: true },
+  deleteEntry: { type: Function, required: true },
 })
-const emit = defineEmits([
-  'close',
-  'save',
-  'delete',
-  'pick-related',
-  'pick-note',
-  'remove-related',
-])
-
-const timeOpen = ref(true)
+const emit = defineEmits(['close', 'pick-related', 'pick-note', 'remove-related', 'open-related', 'state-changed'])
+const draft = reactive({})
 const descRef = ref(null)
-const toolbar = [
-  { icon: 'bold', command: 'bold', label: '加粗' },
-  { icon: 'italic', command: 'italic', label: '斜体' },
-  { icon: 'underline', command: 'underline', label: '下划线' },
+const timeOpen = ref(true)
+const busy = ref(false)
+const error = ref('')
+const stale = ref(false)
+const conflict = ref('')
+const checked = ref('')
+const revision = ref()
+const status = ref()
+let creation
+const weekdays = ['一', '二', '三', '四', '五', '六', '日']
+const priorities = [
+  { value: 'important', label: '重要' }, { value: 'urgent', label: '紧急' },
+  { value: 'normal', label: '常规' }, { value: 'later', label: '可延后' },
 ]
-
-const REPEAT_OPTIONS = [
-  { value: 'none', label: '不重复' },
-  { value: 'weekly', label: '每周重复' },
-  { value: 'monthly', label: '每月重复' },
+const scopeOptions = [
+  ['THIS', '仅本次'], ['THIS_AND_FOLLOWING', '本次及以后'], ['ENTIRE_SERIES', '整个系列'],
 ]
+const series = computed(() => props.entry?.id.startsWith('series:'))
+const isTodo = computed(() => props.entry?.type === 'todo')
+const typeIcon = computed(() => isTodo.value ? 'square-check' : props.entry?.type === 'note' ? 'notebook-pen' : 'calendar')
+const headTitle = computed(() => (props.entry?.id === 'draft' ? '新建' : '编辑') + entryTypeLabel(props.entry?.type))
+const savedLabel = computed(() => props.entry?.updated_at ? '上次保存于 ' + formatTime(props.entry.updated_at) : '')
+const relatedItems = computed(() => (props.entry?.related_refs ?? [])
+  .filter(item => item.type !== props.entry?.type)
+  .map(item => ({ ...item, refType: item.type })))
+const statusLabel = computed(() => ({ COMPLETED: '已完成', CANCELED: '已取消', OVERDUE: '已逾期', OPEN: '待处理' })[status.value])
+let originalRecurrence
+let originalReminder
+let originalResumeAt
 
-const PRIORITY_OPTIONS = [
-  { value: 'important', label: '重要' },
-  { value: 'urgent', label: '紧急' },
-  { value: 'normal', label: '常规' },
-  { value: 'later', label: '可延后' },
-]
+watch(() => props.entry, (entry) => {
+  if (!entry) return
+  const detail = entry.detail || {}
+  const reminder = detail.reminder
+  const date = (detail.start_at || detail.due_at || TODAY_KEY).slice(0, 10)
+  revision.value = entry.revision
+  status.value = detail.display_status
+  originalRecurrence = detail.recurrence
+  originalReminder = reminder
+  creation = undefined
+  error.value = conflict.value = checked.value = ''
+  stale.value = false
+  busy.value = false
+  Object.assign(draft, {
+    title: entry.title, description: entry.description || detail.content_text || '',
+    date, start: formatTime(detail.start_at || detail.due_at) || '09:00',
+    end: formatTime(detail.end_at) || '10:00', allDay: Boolean(detail.is_all_day),
+    deadline: detail.deadline?.type ?? (detail.due_at?.includes('T') ? 'DATETIME' : detail.due_at ? 'DATE' : 'NONE'),
+    todoReminder: reminder?.mode ?? 'ENABLED', resumeAt: reminder?.resumeAt
+      ? new Date(new Date(reminder.resumeAt).getTime() + 8 * 3600000).toISOString().slice(0, 16) : '',
+    priority: detail.priority || 'normal', recurrence: detail.recurrence?.type ?? 'NONE',
+    weekdays: [...(detail.recurrence?.weekdays || [])], monthDay: detail.recurrence?.dayOfMonth || Number(date.slice(-2)),
+    eventReminder: reminder?.type === 'BEFORE_MINUTES' ? String(reminder.value)
+      : reminder?.type ?? String(detail.reminder_minutes || 'NONE'),
+    reminderDay: reminder?.daysBefore ?? 0, reminderTime: reminder?.reminderTime ?? '09:00',
+    scope: '',
+  })
+  originalResumeAt = draft.resumeAt
+  nextTick(() => {
+    if (descRef.value) descRef.value.innerHTML = draft.description
+  })
+}, { immediate: true })
 
-const REMINDER_OPTIONS = [
-  { value: 0, label: '无提醒' },
-  { value: 5, label: '提前 5 分钟' },
-  { value: 15, label: '提前 15 分钟' },
-  { value: 30, label: '提前 30 分钟' },
-  { value: 60, label: '提前 1 小时' },
-]
-
-const draft = reactive({
-  title: '',
-  description: '',
-  isAllDay: false,
-  completed: false,
-  dateLabel: '',
-  dateShort: '',
-  timeLabel: '',
-  dateKey: '',
-  repeatLabel: '不重复',
-  reminderLabel: '提前 15 分钟',
-  dateValue: TODAY_KEY,
-  startTime: '09:00',
-  endTime: '10:00',
-  repeatValue: 'none',
-  reminderValue: 15,
-  priority: 'normal',
-})
-
-/** 把 entry.related_refs 解析成完整条目（待办 + 备忘，同类型不允许互相关联） */
-const relatedItems = computed(() => {
-  const refs = props.entry?.related_refs || []
-  return refs
-    .filter((ref) => ref.type !== props.entry?.type)
-    .map((ref) => {
-      if (ref.type === 'todo') {
-        const item = ws.todos.find((t) => t.id === ref.id)
-        return item ? { ...item, refType: 'todo' } : null
-      }
-      const item = ws.notes.find((n) => n.id === ref.id)
-      return item ? { ...item, refType: 'note' } : null
-    })
-    .filter(Boolean)
-})
-
-const typeIcon = computed(() => {
-  if (!props.entry) return 'calendar'
-  if (props.entry.type === 'todo') return 'square-check'
-  if (props.entry.type === 'note') return 'notebook-pen'
-  return 'calendar'
-})
-
-const headTitle = computed(() => {
-  if (!props.entry) return ''
-  if (props.entry.type === 'todo') return '编辑待办'
-  if (props.entry.type === 'note') return '编辑备忘'
-  return '编辑日程'
-})
-
-const titlePlaceholder = computed(() => {
-  if (props.entry?.type === 'todo') return '请输入待办标题'
-  if (props.entry?.type === 'note') return '请输入笔记标题'
-  return '请输入日程标题'
-})
-
-const dateLabel = computed(() => (props.entry?.type === 'todo' ? '截止日期' : '日期'))
-const clockLabel = computed(() => (props.entry?.type === 'todo' ? '提醒时间' : '时间'))
-
-const savedLabel = computed(() => {
-  const raw = props.entry?.updated_at
-  if (!raw || props.entry?.id === 'draft') return '尚未保存'
-  return `上次保存于 ${formatTime(raw)}`
-})
-
-watch(
-  () => props.entry,
-  (entry) => {
-    if (!entry) return
-    const detail = entry.detail || {}
-    const base = detail.start_at || detail.due_at || entry.created_at
-    draft.title = entry.title
-    draft.description = entry.description || detail.content_text || ''
-    draft.isAllDay = Boolean(detail.is_all_day)
-    draft.completed = entry.completion_status === 'completed'
-    draft.dateKey = String(base).slice(0, 10)
-    draft.dateLabel = formatDateWithWeekday(draft.dateKey)
-    draft.dateShort = formatDateCN(draft.dateKey)
-    draft.timeLabel =
-      entry.type === 'event'
-        ? `${formatTime(detail.start_at)} — ${formatTime(detail.end_at)}`
-        : entry.type === 'todo'
-          ? formatTime(detail.due_at)
-          : ''
-    draft.repeatValue = detail.recurrence_rule || 'none'
-    draft.repeatLabel = REPEAT_OPTIONS.find((o) => o.value === draft.repeatValue)?.label || '不重复'
-    draft.priority = detail.priority || 'normal'
-    draft.reminderValue = detail.reminder_minutes ?? 15
-    draft.reminderLabel = REMINDER_OPTIONS.find((o) => o.value === draft.reminderValue)?.label || '提前 15 分钟'
-    // 同步给可编辑的 input
-    draft.dateValue = draft.dateKey || TODAY_KEY
-    if (entry.type === 'event') {
-      draft.startTime = formatTime(detail.start_at) || '09:00'
-      draft.endTime = formatTime(detail.end_at) || '10:00'
-    } else if (entry.type === 'todo') {
-      draft.startTime = formatTime(detail.due_at) || '18:00'
-      draft.endTime = ''
-    } else {
-      draft.startTime = ''
-      draft.endTime = ''
-    }
-    // 富文本内容同步到 contenteditable div
-    nextTick(() => {
-      if (descRef.value) {
-        descRef.value.innerHTML = draft.description || ''
-      }
-    })
-  },
-  { immediate: true },
-)
-
-/** 执行富文本格式化命令 */
-const applyFormat = (command) => {
+function applyFormat(command) {
   descRef.value?.focus()
-  // 默认不分组，避免整段变粗体验不好
   document.execCommand(command, false, null)
-  syncDescription()
 }
 
-/** 从 contenteditable div 回写 draft.description（保留富文本 HTML） */
-const syncDescription = () => {
-  if (!descRef.value) return
-  draft.description = descRef.value.innerHTML || ''
+function clock(date, time) { return date + 'T' + time + ':00+08:00' }
+
+function setRecurrenceDefaults() {
+  if (draft.recurrence === 'WEEKLY' && !draft.weekdays.length && draft.date) {
+    const weekday = new Date(draft.date + 'T00:00:00Z').getUTCDay()
+    draft.weekdays = [weekday || 7]
+  }
 }
 
-const repeatLabelFromValue = (val) =>
-  REPEAT_OPTIONS.find((o) => o.value === val)?.label || '不重复'
-const reminderLabelFromValue = (val) =>
-  REMINDER_OPTIONS.find((o) => o.value === Number(val))?.label || '提前 15 分钟'
-
-const onRepeatChange = (e) => {
-  draft.repeatValue = e.target.value
-  draft.repeatLabel = repeatLabelFromValue(draft.repeatValue)
-}
-const onReminderChange = (e) => {
-  draft.reminderValue = Number(e.target.value)
-  draft.reminderLabel = reminderLabelFromValue(draft.reminderValue)
-}
-
-onBeforeUnmount(() => {
-  // 卸载前最后同步一次
-  if (descRef.value) syncDescription()
-})
-
-const submit = () => {
-  syncDescription()
-  // 把 draft 里的日期时间同步回 entry.detail（entry 是 store 的响应式引用）
-  const entry = props.entry
-  if (entry?.detail) {
-    if (entry.type === 'event') {
-      draft.dateKey = draft.dateValue
-      draft.dateLabel = formatDateWithWeekday(draft.dateValue)
-      draft.timeLabel = `${draft.startTime} — ${draft.endTime}`
-      const startStr = `${draft.dateValue}T${draft.startTime || '09:00'}:00+08:00`
-      const endStr = `${draft.dateValue}T${draft.endTime || draft.startTime || '10:00'}:00+08:00`
-      entry.detail.start_at = startStr
-      entry.detail.end_at = endStr
-      entry.detail.recurrence_rule = draft.repeatValue === 'none' ? null : draft.repeatValue
-      entry.detail.reminder_minutes = draft.reminderValue
-    } else if (entry.type === 'todo') {
-      draft.dateKey = draft.dateValue
-      draft.dateLabel = formatDateWithWeekday(draft.dateValue)
-      draft.timeLabel = draft.startTime
-      entry.detail.due_at = `${draft.dateValue}T${draft.startTime || '18:00'}:00+08:00`
-      entry.detail.priority = draft.priority
+function fields() {
+  if (isTodo.value) {
+    if (draft.deadline !== 'NONE' && (!draft.date || draft.deadline === 'DATETIME' && !draft.start)) throw new Error('请填写完整的截止日期和时间')
+    const due_at = draft.deadline === 'NONE' ? null : draft.deadline === 'DATE' ? draft.date : clock(draft.date, draft.start)
+    const reminder = { mode: draft.todoReminder }
+    if (reminder.mode === 'PAUSED') {
+      const time = new Date(draft.resumeAt + ':00+08:00')
+      if (!(time > new Date())) {
+        if (originalReminder?.mode === 'PAUSED' && draft.resumeAt === originalResumeAt) {
+          return { due_at, priority: draft.priority }
+        }
+        throw new Error('请选择未来的提醒恢复时间')
+      }
+      reminder.resumeAt = time.toISOString()
+    }
+    return { due_at, priority: draft.priority, reminder }
+  }
+  if (!draft.date || !draft.allDay && (!draft.start || !draft.end || draft.end < draft.start)) throw new Error('请填写日期和有效的开始、结束时间')
+  let recurrence = originalRecurrence ?? null
+  if (series.value && !draft.scope) throw new Error('请选择重复日程的操作范围')
+  if (props.entry.id === 'draft' || series.value && draft.scope !== 'THIS') {
+    recurrence = draft.recurrence === 'NONE' ? null : { type: draft.recurrence }
+    if (draft.recurrence === 'WEEKLY') {
+      if (!draft.weekdays.length && series.value) throw new Error('请至少选择一个星期')
+      if (draft.weekdays.length) recurrence.weekdays = [...draft.weekdays].sort()
+    }
+    if (draft.recurrence === 'MONTHLY') {
+      if (!Number.isInteger(draft.monthDay) || draft.monthDay < 1 || draft.monthDay > 31) throw new Error('请选择每月 1 至 31 日')
+      recurrence.dayOfMonth = draft.monthDay
     }
   }
+  let reminder = { type: 'NONE' }
+  if (draft.allDay && draft.eventReminder === 'ALL_DAY_AT_TIME') {
+    if (!draft.reminderTime) throw new Error('请填写全天提醒时间')
+    reminder = { type: 'ALL_DAY_AT_TIME', daysBefore: draft.reminderDay, reminderTime: draft.reminderTime }
+  } else if (!draft.allDay && draft.eventReminder === 'BEFORE_DAYS') {
+    reminder = { type: 'BEFORE_DAYS', value: 1 }
+  } else if (!draft.allDay && /^\d+$/.test(draft.eventReminder)) {
+    reminder = { type: 'BEFORE_MINUTES', value: Number(draft.eventReminder) }
+  }
+  return {
+    start_at: clock(draft.date, draft.allDay ? '00:00' : draft.start),
+    end_at: clock(draft.date, draft.allDay ? '00:00' : draft.end),
+    is_all_day: draft.allDay, recurrence, reminder,
+  }
+}
 
-  emit('save', {
-    title: draft.title,
-    description: draft.description,
-    priority: draft.priority,
-    completionStatus: draft.completed ? 'completed' : 'pending',
+async function run(action) {
+  if (busy.value || props.loading) return
+  const entry = props.entry
+  busy.value = true
+  error.value = ''
+  try {
+    await action(entry)
+  } catch (failure) {
+    if (props.entry !== entry) return
+    stale.value = failure.code === 'REVISION_CONFLICT'
+    error.value = failure.message
+  } finally {
+    if (props.entry === entry) busy.value = false
+  }
+}
+
+function submit(continueAnyway = false) {
+  return run(async entry => {
+    if (stale.value) throw new Error('请先重新读取当前版本')
+    const detail = entry.type === 'note' ? undefined : fields()
+    const payload = { detail, title: draft.title, description: descRef.value?.innerHTML ?? '', priority: draft.priority, scope: draft.scope || undefined, revision: revision.value }
+    if (entry.type === 'event') {
+      const signature = JSON.stringify(detail)
+      if (!continueAnyway || checked.value !== signature) {
+        try {
+          const { conflicts } = await checkEventConflicts(entry.id, detail)
+          conflict.value = conflicts.length ? '当前日期与以下日程重叠：' + conflicts.map(item => item.title).join('、') : ''
+        } catch (failure) {
+          if (failure.status && failure.status < 500) throw failure
+          conflict.value = '暂时无法检查当前日期的冲突。'
+        }
+        checked.value = signature
+        if (conflict.value) return
+      }
+      if (entry.id === 'draft' && detail.recurrence) {
+        const intent = JSON.stringify(payload)
+        if (!creation || creation.intent !== intent) creation = { intent, key: crypto.randomUUID() }
+        payload.key = creation.key
+      }
+    }
+    await props.saveEntry(payload)
+  })
+}
+
+function remove() {
+  return run(async entry => {
+    if (stale.value) throw new Error('请先重新读取当前版本')
+    if (series.value && !draft.scope) throw new Error('请选择重复日程的删除范围')
+    if (!window.confirm('确定按所选范围移入回收箱？')) return
+    await props.deleteEntry(entry.id, draft.scope || undefined, revision.value)
+  })
+}
+
+function setState(action) {
+  return run(async entry => {
+    if (stale.value) throw new Error('请先重新读取当前版本')
+    const { entry: saved } = await changeTodoState(entry.id, action, revision.value)
+    revision.value = saved.revision
+    status.value = saved.detail.display_status
+    emit('state-changed')
+  })
+}
+
+function reload() {
+  return run(async entry => {
+    const latest = await readEntry(entry.id)
+    if (props.entry !== entry) return
+    revision.value = latest.revision
+    status.value = latest.detail.display_status
+    originalRecurrence = latest.detail.recurrence
+    stale.value = false
+    error.value = '已读取最新版本，当前输入已保留，请核对后再保存。'
   })
 }
 </script>
@@ -246,7 +235,7 @@ const submit = () => {
       </header>
 
       <div class="drawer__body" :class="{ 'drawer__body--loading': loading }">
-        <input v-model="draft.title" class="drawer__name" type="text" aria-label="标题" :placeholder="titlePlaceholder" />
+        <input v-model="draft.title" class="drawer__name" type="text" aria-label="标题" placeholder="请输入标题" />
 
         <div class="drawer__chips">
           <span class="drawer__type" :class="`drawer__type--${entry.type}`">
@@ -254,25 +243,19 @@ const submit = () => {
             {{ entryTypeLabel(entry.type) }}
           </span>
           <span class="drawer__spacer" aria-hidden="true"></span>
-          <button class="done-toggle" type="button" @click="draft.completed = !draft.completed">
-            <span class="done-toggle__box" :class="{ 'done-toggle__box--on': draft.completed }">
-              <AppIcon v-if="draft.completed" name="check" :size="9" :stroke-width="2.6" />
-            </span>
-            标为完成
-          </button>
+          <template v-if="isTodo && entry.id !== 'draft'">
+            <span class="rule__label">{{ statusLabel }}</span>
+            <button v-if="['OPEN', 'OVERDUE'].includes(status)" class="done-toggle" type="button" :disabled="busy" @click="setState('COMPLETE')">完成</button>
+            <button v-if="['OPEN', 'OVERDUE'].includes(status)" class="done-toggle" type="button" :disabled="busy" @click="setState('CANCEL')">取消待办</button>
+            <button v-else class="done-toggle" type="button" :disabled="busy" @click="setState('REOPEN')">重开</button>
+          </template>
         </div>
 
         <section class="rich">
           <div class="rich__toolbar" role="toolbar" aria-label="文本格式">
-            <button
-              v-for="item in toolbar"
-              :key="item.icon"
-              class="rich__tool"
-              type="button"
-              :aria-label="item.label"
-              @click="applyFormat(item.command)"
-            >
-              <AppIcon :name="item.icon" :size="14" />
+            <button v-for="[name, label] in [['bold', '加粗'], ['italic', '斜体'], ['underline', '下划线']]" :key="name"
+              class="rich__tool" type="button" :aria-label="label" @mousedown.prevent @click="applyFormat(name)">
+              <AppIcon :name="name" :size="14" />
             </button>
           </div>
           <div
@@ -282,50 +265,74 @@ const submit = () => {
             role="textbox"
             aria-label="描述"
             aria-multiline="true"
-            @input="syncDescription"
-            @blur="syncDescription"
           ></div>
         </section>
 
         <section v-if="entry.type !== 'note'" class="rules">
-          <button class="rules__head" type="button" @click="timeOpen = !timeOpen">
-            <span>时间规则</span>
-            <AppIcon :name="timeOpen ? 'chevron-up' : 'chevron-down'" :size="14" />
-          </button>
-
+          <button class="rules__head" type="button" @click="timeOpen = !timeOpen">时间规则</button>
           <div v-if="timeOpen" class="rules__list">
-            <div class="rule">
-              <span class="rule__icon"><AppIcon name="calendar" :size="13" /></span>
-              <span class="rule__label">{{ dateLabel }}</span>
-              <input v-model="draft.dateValue" class="rule__input" type="date" />
-            </div>
-            <div class="rule">
-              <span class="rule__icon"><AppIcon name="clock" :size="13" /></span>
-              <span class="rule__label">{{ clockLabel }}</span>
-              <div class="rule__time-range">
-                <input v-model="draft.startTime" class="rule__input" type="time" />
-                <span v-if="entry.type === 'event'" class="rule__time-sep">—</span>
-                <input v-if="entry.type === 'event'" v-model="draft.endTime" class="rule__input" type="time" />
-              </div>
-            </div>
-            <template v-if="entry.type === 'event'">
-              <div class="rule">
-                <span class="rule__icon"><AppIcon name="repeat" :size="13" /></span>
-                <span class="rule__label">重复</span>
-                <select class="rule__select" :value="draft.repeatValue" @change="onRepeatChange">
-                  <option v-for="opt in REPEAT_OPTIONS" :key="opt.value" :value="opt.value">
-                    {{ opt.label }}
-                  </option>
+            <label v-if="isTodo" class="rule">截止形式
+              <select v-model="draft.deadline" class="rule__select">
+                <option value="NONE">无截止</option><option value="DATE">仅日期</option><option value="DATETIME">精确时间</option>
+              </select>
+            </label>
+            <label v-else class="rule"><input v-model="draft.allDay" type="checkbox" @change="draft.eventReminder = 'NONE'" /> 全天日程</label>
+            <label v-if="!isTodo || draft.deadline !== 'NONE'" class="rule">日期
+              <input v-model="draft.date" class="rule__input" type="date" />
+            </label>
+            <label v-if="isTodo ? draft.deadline === 'DATETIME' : !draft.allDay" class="rule">
+              {{ isTodo ? '截止时间' : '开始时间' }} <input v-model="draft.start" class="rule__input" type="time" />
+            </label>
+            <label v-if="!isTodo && !draft.allDay" class="rule">结束时间
+              <input v-model="draft.end" class="rule__input" type="time" />
+            </label>
+            <template v-if="isTodo">
+              <label class="rule">截止提醒
+                <select v-model="draft.todoReminder" class="rule__select">
+                  <option value="ENABLED">启用</option><option value="PAUSED">暂停</option><option value="CLOSED">关闭</option>
                 </select>
-              </div>
-              <div class="rule">
-                <span class="rule__icon"><AppIcon name="bell" :size="13" /></span>
-                <span class="rule__label">提醒</span>
-                <select class="rule__select" :value="String(draft.reminderValue)" @change="onReminderChange">
-                  <option v-for="opt in REMINDER_OPTIONS" :key="opt.value" :value="String(opt.value)">
-                    {{ opt.label }}
-                  </option>
+              </label>
+              <label v-if="draft.todoReminder === 'PAUSED'" class="rule">恢复时间（北京时间）
+                <input v-model="draft.resumeAt" class="rule__input" type="datetime-local" />
+              </label>
+              <p v-if="entry.detail?.reminder?.mode === 'PAUSED' && entry.detail?.effectiveReminderMode === 'ENABLED'">暂停已结束，提醒已恢复。</p>
+            </template>
+            <template v-else>
+              <label v-if="series" class="rule">操作范围
+                <select v-model="draft.scope" class="rule__select">
+                  <option disabled value="">请选择</option>
+                  <option v-for="[value, label] in scopeOptions" :key="value" :value="value">{{ label }}</option>
                 </select>
+              </label>
+              <p v-if="series && draft.scope === 'ENTIRE_SERIES'">修改保留已发生的日程，移入回收箱会包含整个系列。</p>
+              <label v-if="entry.id === 'draft' || series" class="rule">重复
+                <select v-model="draft.recurrence" class="rule__select" @change="setRecurrenceDefaults" :disabled="series && (!draft.scope || draft.scope === 'THIS')">
+                  <option v-if="!series" value="NONE">不重复</option><option value="DAILY">每天</option>
+                  <option value="WEEKLY">每周</option><option value="MONTHLY">每月</option>
+                </select>
+              </label>
+              <fieldset v-if="draft.recurrence === 'WEEKLY'" :disabled="series && (!draft.scope || draft.scope === 'THIS')">
+                <legend>每周重复的星期</legend>
+                <label v-for="(day, index) in weekdays" :key="day"><input v-model="draft.weekdays" type="checkbox" :value="index + 1" /> 周{{ day }} </label>
+              </fieldset>
+              <label v-if="draft.recurrence === 'MONTHLY'" class="rule">每月重复日期
+                <input v-model.number="draft.monthDay" class="rule__input" type="number" min="1" max="31" :disabled="series && (!draft.scope || draft.scope === 'THIS')" />
+              </label>
+              <label class="rule">日程提醒
+                <select v-model="draft.eventReminder" class="rule__select">
+                  <option value="NONE">关闭</option>
+                  <option v-if="draft.allDay" value="ALL_DAY_AT_TIME">指定时间</option>
+                  <template v-else>
+                    <option v-for="minutes in [5, 15, 30, 60]" :key="minutes" :value="String(minutes)">提前 {{ minutes }} 分钟</option>
+                    <option value="BEFORE_DAYS">提前一天</option>
+                  </template>
+                </select>
+              </label>
+              <div v-if="draft.allDay && draft.eventReminder === 'ALL_DAY_AT_TIME'" class="rule">
+                <select v-model="draft.reminderDay" class="rule__select" aria-label="提醒日期">
+                  <option :value="0">当天</option><option :value="1">前一天</option>
+                </select>
+                <input v-model="draft.reminderTime" class="rule__input" type="time" aria-label="提醒时间" />
               </div>
             </template>
           </div>
@@ -335,7 +342,7 @@ const submit = () => {
           <span class="priority__label">优先级</span>
           <div class="priority__row" role="group" aria-label="优先级选择">
             <button
-              v-for="option in PRIORITY_OPTIONS"
+              v-for="option in priorities"
               :key="option.value"
               class="priority__chip"
               :class="{ 'priority__chip--active': draft.priority === option.value }"
@@ -382,7 +389,7 @@ const submit = () => {
               >
                 <AppIcon :name="item.refType === 'todo' ? 'square-check' : 'file-text'" :size="11" />
               </span>
-              <span class="related__title">{{ item.title }}</span>
+              <button type="button" class="related__title" @click="$emit('open-related', item.id)">{{ item.title }}</button>
               <button
                 type="button"
                 class="related__remove"
@@ -396,19 +403,25 @@ const submit = () => {
         </section>
       </div>
 
+      <div v-if="error || conflict" class="drawer__message" role="status">
+        {{ error || conflict }}
+        <button v-if="stale" type="button" :disabled="busy" @click="reload">重新读取</button>
+        <button v-else-if="conflict" type="button" :disabled="busy" @click="submit(true)">仍然保存</button>
+      </div>
       <footer class="drawer__foot">
-        <button class="drawer__delete" type="button" aria-label="删除条目" @click="$emit('delete', entry.id)">
+        <button class="drawer__delete" type="button" v-if="entry.id !== 'draft'" aria-label="移入回收箱" title="移入回收箱" :disabled="busy" @click="remove">
           <AppIcon name="trash" :size="16" />
         </button>
         <span class="drawer__spacer" aria-hidden="true"></span>
         <button class="drawer__cancel" type="button" @click="$emit('close')">取消</button>
-        <button class="drawer__save" type="button" @click="submit">保存更改</button>
+        <button class="drawer__save" type="button" :disabled="busy || loading" @click="submit()">保存更改</button>
       </footer>
     </aside>
   </div>
 </template>
 
 <style scoped>
+.drawer__message { padding: 8px 16px; overflow-wrap: anywhere; }
 .drawer-root {
   position: fixed;
   inset: 0;
@@ -521,13 +534,13 @@ const submit = () => {
 }
 
 .drawer__type--todo {
-  background: var(--color-tag-green-bg);
-  color: var(--color-tag-green-text);
+  background: var(--color-tag-amber-bg);
+  color: var(--color-tag-amber-text);
 }
 
 .drawer__type--note {
-  background: var(--color-tag-amber-bg);
-  color: var(--color-tag-amber-text);
+  background: var(--color-tag-purple-bg);
+  color: var(--color-tag-purple-text);
 }
 
 .drawer__spacer {
@@ -641,6 +654,9 @@ const submit = () => {
   color: var(--color-text-secondary);
 }
 
+.rules__list p, .rules__list fieldset { font-size: var(--font-size-11); color: var(--color-text-secondary); }
+.rules__list fieldset { border: 1px solid var(--color-border); border-radius: var(--radius-7); padding: var(--space-6); }
+
 .rules__list {
   display: flex;
   flex-direction: column;
@@ -648,6 +664,9 @@ const submit = () => {
 }
 
 .rule {
+  flex-wrap: wrap;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-11);
   display: flex;
   align-items: center;
   gap: var(--space-8);
@@ -787,7 +806,7 @@ const submit = () => {
 
 .priority__chip--active {
   border-color: var(--color-brand);
-  background: var(--color-bg-hover);
+  background: #eef3f8;
   font-weight: var(--font-weight-medium);
   color: var(--color-brand);
 }
@@ -856,7 +875,7 @@ const submit = () => {
 
 .related__remove:hover {
   background: var(--color-border);
-  color: var(--color-danger-text);
+  color: #b45454;
   opacity: 1;
 }
 
@@ -918,7 +937,7 @@ const submit = () => {
 
 .drawer__delete:hover {
   background: var(--color-bg-page);
-  color: var(--color-danger-text);
+  color: #b45454;
 }
 
 .drawer__cancel {
@@ -941,6 +960,6 @@ const submit = () => {
 }
 
 .drawer__save:hover {
-  background: var(--color-brand-hover);
+  background: #4c6d90;
 }
 </style>

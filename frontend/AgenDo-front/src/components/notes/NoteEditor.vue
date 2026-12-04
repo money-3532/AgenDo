@@ -1,146 +1,189 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import NoteBlock from './NoteBlock.vue'
+import AssetPicker from '@/components/AssetPicker.vue'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useCalendarStore } from '@/stores/calendar'
-import { getRelatedEntries, updateEntry, importToTodos, removeFromTodos } from '@/api'
-import { TODAY_KEY, daysBetween, formatDateCN, formatTime, toDateKey } from '@/utils/date'
+import { deleteEntry } from '@/api/entries'
+import { getEntry, getNote, saveNote } from '@/api'
+import { assetContent, getReferenceTitle, removeAttachment } from '@/api/resources'
 
-const props = defineProps({
-  note: { type: Object, required: true },
-})
-
+const props = defineProps({ note: { type: Object, required: true } })
+const emit = defineEmits(['arrange'])
 const ws = useWorkspaceStore()
 const cal = useCalendarStore()
+const router = useRouter()
 const title = ref(props.note.title)
+const body = ref([])
+const names = ref({})
+const related = ref([])
 const autoSave = ref(true)
 const outlineOpen = ref(true)
 const addMenuOpen = ref(false)
-const addMenuRoot = ref(null)
-
-const blocks = computed(() => ws.blocksOf(props.note.id))
-const headings = computed(() => blocks.value.filter((block) => block.block_type === 'heading' && block.content))
-
+const picker = ref(false)
+const saving = ref(false)
+const ready = ref(false)
+const dirty = ref(false)
+const stale = ref(false)
+const error = ref('')
+const authorName = computed(() => ws.user?.name || '')
 const blockTypes = [
-  { key: 'text', label: '文本', icon: 'type' },
-  { key: 'todo', label: '待办', icon: 'square-check' },
-  { key: 'heading', label: '标题', icon: 'heading' },
-  { key: 'quote', label: '引用', icon: 'quote' },
-  { key: 'bullet', label: '项目符号', icon: 'list' },
-  { key: 'divider', label: '分割线', icon: 'minus' },
+  ['PARAGRAPH', '文本', 'type'], ['LIST', '项目符号', 'list'],
+  ['ORDERED', '编号列表', 'list'], ['CHECKLIST', '勾选清单', 'square-check'],
+  ['ATTACHMENT', '附件', 'paperclip'],
 ]
+const rowKeys = new WeakMap()
+let revision
+let editVersion = 0
+let timer
+let active = true
 
-const updatedLabel = computed(() => {
-  const raw = props.note.updated_at || props.note.created_at || ''
-  if (!raw) return ''
-  const key = toDateKey(new Date(raw))
-  if (key === TODAY_KEY) return `今天 ${formatTime(raw)} 更新`
-  if (daysBetween(key, TODAY_KEY) === 1) return `昨天 ${formatTime(raw)} 更新`
-  return `${formatDateCN(key)} 更新`
-})
-
-const authorName = computed(() => ws.user?.name || '林悦')
-const authorInitial = computed(() => ws.user?.short_name || authorName.value.slice(0, 1))
-
-/** 相关日程 / 相关待办：来自真实关联（显式关联或从笔记任务块导入） */
-const relatedEvents = ref([])
-const relatedTodos = ref([])
-
-const loadRelated = async () => {
+function key(object) {
+  if (!rowKeys.has(object)) rowKeys.set(object, crypto.randomUUID())
+  return rowKeys.get(object)
+}
+async function read() {
+  const note = await getNote(props.note.id)
+  if (!active) return
+  revision = note.revision
+  if (!ready.value || !dirty.value) {
+    title.value = note.title
+    body.value = note.body
+  }
+  stale.value = false
+  ready.value = true
+  const refs = await getEntry(props.note.id)
+  if (!active) return
+  related.value = refs.related_refs
+  const assets = note.body.filter(node => node.type === 'ATTACHMENT')
+  for (const node of assets) {
+    names.value[node.assetId] = await getReferenceTitle({ type: 'ASSET', id: node.assetId }, '附件 ' + node.assetId)
+  }
+}
+function changed() {
+  dirty.value = true
+  editVersion += 1
+  clearTimeout(timer)
+  if (autoSave.value && !stale.value) timer = setTimeout(save, 450)
+}
+async function save() {
+  if (!ready.value || saving.value || stale.value || !dirty.value) return
+  clearTimeout(timer)
+  const version = editVersion
+  saving.value = true
+  error.value = ''
+  let saved = false
   try {
-    const rows = await getRelatedEntries(props.note.id, 'note')
-    relatedEvents.value = rows.filter((item) => item.type === 'event')
-    relatedTodos.value = rows.filter((item) => item.type === 'todo')
-  } catch {
-    relatedEvents.value = []
-    relatedTodos.value = []
+    const result = await saveNote(props.note.id, { revision, title: title.value.trim() || '未命名笔记', body: body.value })
+    revision = result.revision
+    ws.updateNoteRevision({ id: props.note.id, revision, title: result.title })
+    if (version === editVersion) dirty.value = false
+    saved = true
+  } catch (failure) {
+    stale.value = failure.code === 'REVISION_CONFLICT'
+    error.value = '保存失败，输入已保留。' + failure.message
+  } finally {
+    saving.value = false
+    if (saved && active && dirty.value && autoSave.value) timer = setTimeout(save, 450)
   }
 }
-
-watch(
-  () => props.note.id,
-  () => {
-    title.value = props.note.title
-    loadRelated()
-  },
-)
-
-watch(
-  () => props.note.title,
-  (value) => {
-    if (value !== title.value) title.value = value
-  },
-)
-
-// 从笔记任务块导入待办后，待办数量变化，刷新相关列表
-watch(() => ws.todos.length, loadRelated)
-
-onMounted(() => {
-  if (!cal.entries.length) cal.load()
-  loadRelated()
-  document.addEventListener('mousedown', onDocumentClick)
-})
-onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentClick))
-
-const saveTitle = async () => {
-  const next = title.value.trim() || '未命名笔记'
-  title.value = next
-  if (next === props.note.title) return
-  await updateEntry(props.note.id, { type: 'note', revision: props.note.version, title: next })
-  await ws.loadNotes()
+function toggleAutoSave() {
+  autoSave.value = !autoSave.value
+  if (autoSave.value) void save()
+  else clearTimeout(timer)
 }
-
-const updateBlock = (block, content) => {
-  ws.updateBlock({ id: block.id, content })
-}
-
-const toggleBlock = (block) => {
-  ws.updateBlock({ id: block.id, checked: !block.checked })
-}
-
-/** 整条笔记导入 / 移出待办中心（保持笔记原样，仅在待办列表多展示一行） */
-const toggleImportToTodos = async () => {
-  if (props.note.imported_to_todos) {
-    await removeFromTodos(props.note.id)
-    ws.showToast('已从待办中心移除')
-  } else {
-    await importToTodos(props.note.id)
-    ws.showToast(`已导入到待办中心：${props.note.title}`)
-  }
-  await ws.loadNotes()
-}
-
-const openPicker = (list) => {
-  const items = list
-    .filter((block) => block.content.trim())
-    .map((block) => ({ content: block.content.trim(), checked: false, blockId: block.id }))
-  if (!items.length) {
+function importTasks() {
+  const tasks = body.value.filter(node => node.type === 'CHECKLIST').flatMap(node => node.items || [])
+    .map(item => ({ title: item.runs.map(run => run.text).join('').trim(), checked: Boolean(item.checked) }))
+    .filter(item => item.title)
+  if (!tasks.length) {
     ws.showToast('当前笔记没有可导入的任务')
     return
   }
-  ws.openListPicker({ noteId: props.note.id, noteTitle: props.note.title, tasks: items })
+  ws.openListPicker({ noteId: props.note.id, noteTitle: props.note.title, tasks })
 }
-
-const addBlock = async (blockType, afterId = null) => {
+function add(kind, after = body.value.length - 1) {
   addMenuOpen.value = false
-  await ws.addBlock({ noteId: props.note.id, blockType, afterId })
+  if (kind === 'ATTACHMENT') { picker.value = true; return }
+  const node = kind === 'PARAGRAPH' ? { type: kind, runs: [] }
+    : kind === 'CHECKLIST' ? { type: kind, items: [{ checked: false, runs: [] }] }
+      : { type: 'LIST', ordered: kind === 'ORDERED', items: [{ runs: [] }] }
+  body.value.splice(after + 1, 0, node)
+  changed()
 }
-
-const scrollToBlock = (blockId) => {
-  document.getElementById(`note-block-${blockId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+function removeNode(index, item) {
+  const node = body.value[index]
+  if (item != null && node.items.length > 1) node.items.splice(item, 1)
+  else body.value.splice(index, 1)
+  changed()
 }
-
-const selectRelated = (item) => {
-  cal.openEntry(item.id)
+function attach(asset) {
+  picker.value = false
+  if (body.value.some(node => node.assetId === asset.id)) return
+  names.value[asset.id] = asset.displayName
+  body.value.push({ type: 'ATTACHMENT', assetId: asset.id })
+  changed()
 }
-
-const onDocumentClick = (event) => {
-  if (!addMenuOpen.value) return
-  if (addMenuRoot.value && !addMenuRoot.value.contains(event.target)) {
-    addMenuOpen.value = false
+async function unlink(index, assetId) {
+  clearTimeout(timer)
+  if (saving.value || stale.value) return
+  const noteId = props.note.id.split(':')[1]
+  saving.value = true
+  error.value = ''
+  try {
+    const result = await removeAttachment(noteId, assetId, revision)
+    revision = result.revision
+    body.value.splice(index, 1)
+    ws.updateNoteRevision({ id: props.note.id, revision })
+  } catch (failure) {
+    stale.value = failure.code === 'REVISION_CONFLICT'
+    error.value = failure.message
+  } finally {
+    saving.value = false
+    if (dirty.value && autoSave.value && !stale.value) timer = setTimeout(save, 450)
   }
 }
+async function moveToRecycle() {
+  if (saving.value || stale.value || !window.confirm('确定把这篇备忘移入回收箱？')) return
+  clearTimeout(timer)
+  saving.value = true
+  try {
+    await deleteEntry(props.note.id, revision)
+    await ws.loadNotes()
+    await router.push({ name: 'notes' })
+    ws.showToast('已移入回收箱')
+  } catch (failure) { error.value = failure.message } finally { saving.value = false }
+}
+async function reload() {
+  try {
+    await read()
+    error.value = dirty.value ? '已读取最新修订。请核对当前草稿后再保存。' : ''
+  } catch (failure) { error.value = failure.message }
+}
+function selectRelated(item) {
+  if (item.type === 'note') return router.push({ name: 'note-detail', params: { id: item.id } })
+  return cal.openEntry(item.id)
+}
+function flushSave() {
+  clearTimeout(timer)
+  if (autoSave.value) void save()
+}
+function visibilityChanged() {
+  if (document.visibilityState === 'hidden') flushSave()
+}
+onMounted(() => {
+  window.addEventListener('pagehide', flushSave)
+  document.addEventListener('visibilitychange', visibilityChanged)
+  reload()
+})
+onBeforeUnmount(() => {
+  active = false
+  window.removeEventListener('pagehide', flushSave)
+  document.removeEventListener('visibilitychange', visibilityChanged)
+  flushSave()
+})
 </script>
 
 <template>
@@ -150,40 +193,21 @@ const onDocumentClick = (event) => {
         <span class="note__crumb-root">备忘笔记</span>
         <AppIcon name="chevron-right" :size="12" class="note__crumb-sep" />
         <span class="note__crumb-name">{{ note.title }}</span>
-        <AppIcon name="chevron-right" :size="12" class="note__crumb-sep" />
-        <span class="note__crumb-state">已保存</span>
+        <span class="note__crumb-state">{{ !ready ? '正在读取' : saving ? '正在保存' : dirty ? '有未保存的更改' : '已保存' }}</span>
       </div>
-
       <div class="note__actions">
-        <button class="note__autosave" type="button" @click="autoSave = !autoSave">
-          <span class="note__switch" :class="{ 'note__switch--on': autoSave }" aria-hidden="true">
-            <span class="note__switch-thumb"></span>
-          </span>
+        <button class="note__autosave" type="button" :aria-pressed="autoSave" @click="toggleAutoSave">
+          <span class="note__switch" :class="{ 'note__switch--on': autoSave }" aria-hidden="true"><span class="note__switch-thumb"></span></span>
           自动保存
         </button>
-        <button class="note__action" type="button">
-          <AppIcon name="share" :size="13" />
-          分享
-        </button>
-        <button
-          class="note__action"
-          :class="{ 'note__action--active': note.imported_to_todos }"
-          type="button"
-          @click="toggleImportToTodos"
-        >
-          <AppIcon name="list-checks" :size="13" />
-          {{ note.imported_to_todos ? '已导入待办中心' : '导入待办中心' }}
-        </button>
-        <button class="note__action" type="button">
-          <AppIcon name="history" :size="13" />
-          版本记录
-        </button>
-        <button class="note__icon" type="button" aria-label="更多操作">
-          <AppIcon name="ellipsis" :size="17" />
-        </button>
-        <button class="note__icon" type="button" aria-label="下载笔记">
-          <AppIcon name="import" :size="15" />
-        </button>
+        <button class="note__action" type="button"><AppIcon name="share" :size="13" />分享</button>
+        <button class="note__action" type="button" :disabled="!dirty || saving || stale" @click="save">保存</button>
+        <button class="note__action" type="button" :disabled="!ready" @click="importTasks"><AppIcon name="square-check" :size="13" />导入待办</button>
+        <button class="note__action" type="button" @click="emit('arrange', note)"><AppIcon name="import" :size="13" />安排到日历</button>
+        <button class="note__action" type="button"><AppIcon name="history" :size="13" />版本记录</button>
+        <button class="note__icon" type="button" aria-label="更多操作"><AppIcon name="ellipsis" :size="17" /></button>
+        <button class="note__icon" type="button" aria-label="下载笔记"><AppIcon name="import" :size="15" /></button>
+        <button class="note__icon" type="button" title="移入回收箱" aria-label="移入回收箱" :disabled="saving || !ready" @click="moveToRecycle"><AppIcon name="trash" :size="15" /></button>
       </div>
     </header>
 
@@ -191,117 +215,57 @@ const onDocumentClick = (event) => {
       <aside v-if="outlineOpen" class="outline">
         <header class="outline__head">
           <span class="outline__heading">大纲</span>
-          <button class="outline__toggle" type="button" aria-label="收起大纲" @click="outlineOpen = false">
-            <AppIcon name="panel-left-close" :size="13" />
-          </button>
+          <button class="outline__toggle" type="button" aria-label="收起关联条目" @click="outlineOpen = false"><AppIcon name="panel-left-close" :size="13" /></button>
         </header>
-
-        <ul v-if="headings.length" class="outline__list">
-          <li v-for="block in headings" :key="block.id">
-            <button class="outline__item" type="button" @click="scrollToBlock(block.id)">
-              {{ block.content }}
-            </button>
+        <p v-if="related.length" class="outline__label">关联条目</p>
+        <ul v-if="related.length" class="outline__related">
+          <li v-for="item in related" :key="item.id">
+            <button class="outline__item outline__item--related" type="button" @click="selectRelated(item)">{{ item.title }}</button>
           </li>
         </ul>
-
-        <template v-if="relatedEvents.length">
-          <p class="outline__label">相关日程</p>
-          <ul class="outline__related">
-            <li v-for="item in relatedEvents" :key="item.id">
-              <button class="outline__item outline__item--related" type="button" @click="selectRelated(item)">
-                <AppIcon name="calendar" :size="11" />
-                <span>日程 · {{ item.title }}</span>
-              </button>
-            </li>
-          </ul>
-        </template>
-
-        <template v-if="relatedTodos.length">
-          <p class="outline__label">相关待办</p>
-          <ul class="outline__related">
-            <li v-for="item in relatedTodos" :key="item.id">
-              <button class="outline__item outline__item--related" type="button" @click="selectRelated(item)">
-                <AppIcon name="square-check" :size="11" />
-                <span>待办 · {{ item.title }}</span>
-              </button>
-            </li>
-          </ul>
-        </template>
-
       </aside>
-
-      <button
-        v-else
-        class="note__outline-open"
-        type="button"
-        aria-label="展开大纲"
-        @click="outlineOpen = true"
-      >
-        <AppIcon name="panel-left-open" :size="13" />
-      </button>
-
+      <button v-else class="note__outline-open" type="button" aria-label="展开关联条目" @click="outlineOpen = true"><AppIcon name="panel-left-open" :size="13" /></button>
       <div class="note__scroll">
         <article class="doc">
           <div class="doc__heading">
-            <input
-              v-model="title"
-              class="doc__title"
-              type="text"
-              aria-label="笔记标题"
-              @blur="saveTitle"
-              @keyup.enter="$event.target.blur()"
-            />
-
-            <div class="doc__meta">
-              <span class="doc__meta-text">{{ updatedLabel }}</span>
-              <span class="doc__dot" aria-hidden="true"></span>
-              <span class="doc__author">
-                <span class="doc__avatar">{{ authorInitial }}</span>
-                {{ authorName }}
-              </span>
-            </div>
+            <input v-model="title" class="doc__title" type="text" aria-label="笔记标题" maxlength="200" :disabled="!ready"
+              @input="changed" @blur="autoSave && save()" @keyup.enter="$event.target.blur()" />
+            <div class="doc__meta"><span class="doc__author"><span class="doc__avatar">{{ authorName.slice(0, 1) }}</span>{{ authorName }}</span></div>
           </div>
-
+          <p v-if="error" role="status">{{ error }} <button v-if="stale || !ready" type="button" class="note__action" @click="reload">重新读取</button></p>
           <div class="doc__blocks">
-            <NoteBlock
-              v-for="block in blocks"
-              :id="`note-block-${block.id}`"
-              :key="block.id"
-              :block="block"
-              @update="updateBlock(block, $event)"
-              @toggle="toggleBlock(block)"
-              @import="openPicker([block])"
-              @add-after="addBlock('text', block.id)"
-              @remove="ws.removeBlock(block.id)"
-            />
+            <template v-for="(node, index) in body" :key="key(node)">
+              <NoteBlock v-if="node.type === 'PARAGRAPH'" :block="node" @update="node.runs = $event; changed()" @add-after="add('PARAGRAPH', index)" @remove="removeNode(index)" />
+              <div v-else-if="node.type === 'ATTACHMENT'" class="doc__attachment">
+                <AppIcon name="paperclip" :size="14" />
+                <a :href="assetContent(node.assetId)" target="_blank" rel="noopener">{{ names[node.assetId] || '附件' }}</a>
+                <button class="note__action" type="button" :disabled="saving || stale" @click="unlink(index, node.assetId)">解除引用</button>
+              </div>
+              <div v-else>
+                <NoteBlock v-for="(item, itemIndex) in node.items" :key="key(item)"
+                  :block="{ ...item, bullet: node.type === 'LIST' && (node.ordered ? itemIndex + 1 : true) }"
+                  @update="item.runs = $event; changed()" @toggle="item.checked = !item.checked; changed()"
+                  @add-after="node.items.splice(itemIndex + 1, 0, node.type === 'CHECKLIST' ? { runs: [], checked: false } : { runs: [] }); changed()"
+                  @remove="removeNode(index, itemIndex)" />
+              </div>
+            </template>
           </div>
 
-          <div ref="addMenuRoot" class="doc__add">
-            <button class="doc__add-button" type="button" @click="addMenuOpen = !addMenuOpen">
-              <AppIcon name="plus" :size="13" />
-              添加块
-            </button>
-
+          <div class="doc__add">
+            <button class="doc__add-button" type="button" :disabled="!ready" @click="addMenuOpen = !addMenuOpen"><AppIcon name="plus" :size="13" />添加块</button>
             <div v-if="addMenuOpen" class="doc__add-menu">
-              <button
-                v-for="item in blockTypes"
-                :key="item.key"
-                class="doc__add-option"
-                type="button"
-                @click="addBlock(item.key)"
-              >
-                <AppIcon :name="item.icon" :size="13" />
-                {{ item.label }}
-              </button>
+              <button v-for="[kind, label, icon] in blockTypes" :key="kind" class="doc__add-option" type="button" @click="add(kind)"><AppIcon :name="icon" :size="13" />{{ label }}</button>
             </div>
           </div>
         </article>
       </div>
     </div>
+    <AssetPicker v-if="picker" @close="picker = false" @select="attach" />
   </section>
 </template>
 
 <style scoped>
+.doc__attachment { display: flex; align-items: center; gap: var(--space-8); } @media (max-width: 600px) { .note__bar { height: auto; min-height: 52px; flex-wrap: wrap; padding-block: var(--space-8); } .note__actions { flex-wrap: wrap; } }
 .note {
   display: flex;
   flex: 1;
@@ -382,7 +346,7 @@ const onDocumentClick = (event) => {
   height: 16px;
   padding: 2px;
   border-radius: var(--radius-full);
-  background: var(--color-border);
+  background: #d7dee8;
   transition: background 0.15s ease;
 }
 
@@ -517,6 +481,19 @@ const onDocumentClick = (event) => {
   color: var(--color-text-muted);
 }
 
+.outline__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-5);
+  padding: 0 var(--space-8);
+}
+
+.outline__tag {
+  padding: var(--space-3) var(--space-7);
+  border-radius: var(--radius-4);
+  font-size: var(--font-size-10);
+}
+
 .note__outline-open {
   position: absolute;
   left: var(--space-6);
@@ -575,6 +552,12 @@ const onDocumentClick = (event) => {
   padding-top: var(--space-8);
   font-size: var(--font-size-10);
   color: var(--color-text-muted);
+}
+
+.doc__tag {
+  padding: var(--space-3) var(--space-7);
+  border-radius: var(--radius-4);
+  font-size: var(--font-size-10);
 }
 
 .doc__meta-text {

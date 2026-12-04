@@ -13,7 +13,7 @@ defineEmits(['select', 'hover', 'leave', 'toggle'])
     :class="{ 'todo-chip--done': entry.completion_status === 'completed' }"
     role="button"
     tabindex="0"
-    :title="entry.title"
+    :title="[entry.title, { COMPLETED: '已完成', CANCELED: '已取消', OVERDUE: '已逾期' }[entry.detail?.display_status]].filter(Boolean).join(' · ')"
     @click.stop="$emit('select', entry.id)"
     @keydown.enter.prevent="$emit('select', entry.id)"
     @keydown.space.prevent="$emit('select', entry.id)"

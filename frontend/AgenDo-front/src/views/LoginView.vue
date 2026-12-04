@@ -1,18 +1,38 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { login } from '@/api'
+import { accountCapabilities } from '@/api/accounts'
+import AccountVerificationForm from '@/components/AccountVerificationForm.vue'
 import { useWorkspaceStore } from '@/stores/workspace'
 
-const route = useRoute()
-const router = useRouter()
 const ws = useWorkspaceStore()
-const username = ref('')
+const router = useRouter()
+const route = useRoute()
+const identifier = ref('')
+const method = ref('username')
 const password = ref('')
 const showPassword = ref(false)
 const loading = ref(false)
 const error = ref('')
+const notice = ref('')
+const capabilities = ref({ registration: false, email: false, phone: false })
+const mode = computed(() => route.name === 'register' ? 'REGISTER' : route.name === 'reset-password' ? 'RESET' : '')
+const labels = { username: '用户名', email: '邮箱', phone: '手机号' }
+const canVerify = computed(() => capabilities.value.email || capabilities.value.phone)
+
+onMounted(async () => {
+  try { capabilities.value = await accountCapabilities() } catch { /* Older backends still support login. */ }
+})
+
+async function completed(account) {
+  notice.value = account ? '账号已注册，请登录。' : '密码已重设，请使用新密码登录。'
+  identifier.value = account?.username ?? ''
+  method.value = 'username'
+  password.value = ''
+  await router.replace({ name: 'login', query: { redirect: route.query.redirect } })
+}
 
 const metrics = [
   { value: '20,000+', label: '企业客户' },
@@ -22,26 +42,14 @@ const metrics = [
 
 const submit = async () => {
   error.value = ''
-  const name = username.value.trim()
-  if (!name || !password.value) {
-    error.value = '请输入登录名和密码'
-    return
-  }
-  if (Array.from(name).length > 80) {
-    error.value = '登录名不能超过 80 个字符'
-    return
-  }
   loading.value = true
   try {
-    const session = await login({ username: name, password: password.value })
-    ws.setAuth(session)
-    router.push(route.query.redirect || '/')
+    const { user } = await login({ identifier: identifier.value, method: method.value, password: password.value })
+    ws.setAuth({ user })
+    const redirect = route.query.redirect
+    await router.replace(typeof redirect === 'string' && /^\/(?![/\\])/.test(redirect) ? redirect : '/')
   } catch (err) {
-    // 后端字段级错误优先展示，其次是业务错误文案
-    error.value =
-      (err.fieldErrors || []).map((item) => item.message).filter(Boolean).join('；') ||
-      err.message ||
-      '登录失败，请稍后重试'
+    error.value = err.message || '登录失败，请稍后重试'
   } finally {
     loading.value = false
   }
@@ -72,7 +80,17 @@ const submit = async () => {
     </section>
 
     <section class="login__panel">
-      <form class="login-form" @submit.prevent="submit">
+      <div v-if="mode" class="login-form">
+        <h2 class="login-form__title">{{ mode === 'REGISTER' ? '注册账号' : '找回密码' }}</h2>
+        <p v-if="mode === 'REGISTER' && !capabilities.registration" role="status">暂未开放注册。</p>
+        <AccountVerificationForm
+          v-else :key="mode" :purpose="mode"
+          :email-available="capabilities.email" :phone-available="capabilities.phone"
+          @complete="completed"
+        />
+        <router-link class="login-form__link" :to="{ name: 'login', query: route.query }">返回登录</router-link>
+      </div>
+      <form v-else class="login-form" @submit.prevent="submit">
         <header class="login-form__head">
           <h2 class="login-form__title">欢迎回来</h2>
           <p class="login-form__subtitle">登录你的账户，继续今天的工作</p>
@@ -80,16 +98,16 @@ const submit = async () => {
 
         <div class="login-form__fields">
           <label class="field">
-            <span class="field__label">登录名</span>
+            <span class="field__label">登录方式</span>
+            <select v-model="method" @change="identifier = ''">
+              <option v-for="(label, key) in labels" :key="key" :value="key">{{ label }}</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field__label">{{ labels[method] }}</span>
             <span class="field__control">
               <AppIcon name="mail" :size="15" />
-              <input
-                v-model="username"
-                type="text"
-                placeholder="请输入登录名"
-                autocomplete="username"
-                maxlength="80"
-              />
+              <input v-model="identifier" :type="method === 'email' ? 'email' : method === 'phone' ? 'tel' : 'text'" :placeholder="method === 'username' ? '请输入登录名' : '请输入' + labels[method]" autocomplete="username" required />
             </span>
           </label>
 
@@ -110,14 +128,19 @@ const submit = async () => {
           </label>
         </div>
 
+        <div v-if="canVerify" class="login-form__row">
+          <router-link class="login-form__link" :to="{ name: 'reset-password', query: route.query }">忘记密码？</router-link>
+        </div>
+
         <p v-if="error" class="login-form__error">{{ error }}</p>
+        <p v-if="notice" role="status">{{ notice }}</p>
 
         <button class="login-form__submit" type="submit" :disabled="loading">
           {{ loading ? '登录中…' : '登录' }}
         </button>
 
-        <p class="login-form__signup">
-          还没有账户？<a class="login-form__signup-link" href="#" @click.prevent>免费注册</a>
+        <p v-if="capabilities.registration && canVerify" class="login-form__signup">
+          还没有账户？<router-link class="login-form__signup-link" :to="{ name: 'register', query: route.query }">注册账号</router-link>
         </p>
       </form>
     </section>
@@ -140,7 +163,7 @@ const submit = async () => {
   min-width: 0;
   padding: var(--space-64) var(--space-80);
   overflow: hidden;
-  background: linear-gradient(160deg, var(--color-login-gradient-1) 0%, var(--color-login-gradient-2) 52%, var(--color-login-gradient-3) 100%);
+  background: linear-gradient(160deg, #e9f1fb 0%, #dce7f3 52%, #d4e0f0 100%);
 }
 
 .hero__brand {
@@ -185,7 +208,7 @@ const submit = async () => {
 .hero__desc {
   font-size: var(--font-size-13);
   line-height: var(--line-height-subtitle);
-  color: var(--color-text-secondary);
+  color: #6e7f92;
 }
 
 .hero__metrics {
@@ -208,7 +231,7 @@ const submit = async () => {
 
 .metric__label {
   font-size: var(--font-size-12);
-  color: var(--color-text-muted);
+  color: #7d8a9b;
 }
 
 .login__panel {
@@ -302,10 +325,47 @@ const submit = async () => {
   color: var(--color-text-secondary);
 }
 
+.login-form__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: var(--space-28);
+  font-size: var(--font-size-11);
+  color: var(--color-text-secondary);
+}
+
+.remember {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.remember__box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius-4);
+  background: var(--color-bg-card);
+  color: var(--color-text-inverse);
+}
+
+.remember__box--checked {
+  border-color: var(--color-brand-login);
+  background: var(--color-brand-login);
+}
+
+.login-form__link {
+  font-size: var(--font-size-11);
+  color: var(--color-text-link);
+}
+
 .login-form__error {
   margin-top: var(--space-12);
   font-size: var(--font-size-11);
-  color: var(--color-danger-text);
+  color: #b45454;
 }
 
 .login-form__submit {
@@ -319,12 +379,57 @@ const submit = async () => {
 }
 
 .login-form__submit:hover {
-  background: var(--color-brand-hover);
+  background: #4a6c93;
 }
 
 .login-form__submit:disabled {
   opacity: 0.7;
   cursor: default;
+}
+
+.login-form__divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  margin-top: var(--space-32);
+  font-size: var(--font-size-11);
+  color: var(--color-text-muted);
+}
+
+.login-form__divider::before,
+.login-form__divider::after {
+  flex: 1;
+  height: 1px;
+  background: var(--color-border);
+  content: '';
+}
+
+.login-form__third {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-12);
+  margin-top: var(--space-28);
+}
+
+.third {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-7);
+  height: 44px;
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius-8);
+  font-size: var(--font-size-12);
+  color: var(--color-text-primary);
+}
+
+.third:hover {
+  border-color: var(--color-border-selected);
+  background: var(--color-bg-page);
+}
+
+.third svg {
+  color: var(--color-brand);
 }
 
 .login-form__signup {

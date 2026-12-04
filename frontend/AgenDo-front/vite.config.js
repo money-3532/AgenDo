@@ -26,16 +26,14 @@ export default defineConfig(({ mode }) => {
         '@': fileURLToPath(new URL('./src', import.meta.url)),
       },
     },
-    server: env.VITE_PROXY_TARGET
-      ? {
-          // 本地联调：/api/v1/* 转发到后端，浏览器视角仍是同源
-          proxy: {
-            '/api': {
-              target: env.VITE_PROXY_TARGET,
-              changeOrigin: false,
-            },
-          },
-        }
-      : undefined,
+    server: {
+      // 默认可直接联调本机后端，也可用环境变量覆盖；mock 模式不会发出这些请求
+      proxy: {
+        '/api': {
+          target: env.VITE_PROXY_TARGET || env.AGENDO_BACKEND_URL || 'http://127.0.0.1:8080',
+          changeOrigin: false,
+        },
+      },
+    },
   }
 })

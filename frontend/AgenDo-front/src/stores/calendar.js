@@ -7,6 +7,7 @@ import {
   createEntry,
   updateEntry,
   deleteEntry,
+  setEntryRelatedRefs,
 } from '@/api'
 import {
   buildMonthCells,
@@ -28,39 +29,21 @@ const HOVER_HIDE_DELAY = 400
 let hoverHideTimer = 0
 let hoverPreviewHovered = false
 
-/** 侧栏宽度约束与持久化：与工作区最小宽度联动，避免挤压主内容 */
-/** 最小 240px，保证侧栏内文字不换行；最大 400px 且与工作区最小宽度联动 */
-export const SIDEBAR_MIN_WIDTH = 240
-const SIDEBAR_MAX_WIDTH = 400
-const SIDEBAR_WIDTH_KEY = 'agendo-sidebar-width'
-const WORKSPACE_MIN_WIDTH = 900
-
-export const clampSidebarWidth = (width, viewport = window.innerWidth) => {
-  const max = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, viewport - WORKSPACE_MIN_WIDTH))
-  return Math.min(max, Math.max(SIDEBAR_MIN_WIDTH, width))
-}
-
-const readSidebarWidth = () => {
-  try {
-    const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
-    if (Number.isFinite(saved) && saved > 0) return clampSidebarWidth(saved)
-  } catch {
-    /* 读取失败时使用默认值 */
-  }
-  return 300
-}
-
 export const useCalendarStore = defineStore('calendar', {
   state: () => ({
     loading: false,
     summary: null,
-    cursor: new Date(),
+    cursor: parseDateKey(TODAY_KEY),
     activeDate: TODAY_KEY,
     view: 'month',
-    sidebarWidth: readSidebarWidth(),
+    sidebarWidth: 280,
+    sidebarHidden: false,
     sidebarDragging: false,
+    filters: { type: null, includeCompleted: true },
     entries: [],
     details: {},
+    tags: [],
+    entryTags: [],
     overview: null,
     navCounts: { calendar: 0, todos: 0, notes: 0 },
     drawerEntry: null,
@@ -132,31 +115,13 @@ export const useCalendarStore = defineStore('calendar', {
       const { year, month } = this.monthRange
       return buildMonthCells({ year, month })
     },
-    /** 已被日程关联的待办 / 备忘 id：这些条目只在日程悬浮窗内展示，不在日历表面列举 */
-    linkedEntryIds(state) {
-      const ids = new Set()
-      for (const entry of state.entries) {
-        if (entry.type !== 'event') continue
-        for (const ref of entry.related_refs || []) {
-          if (ref?.id) ids.add(ref.id)
-        }
-      }
-      return ids
-    },
     entriesByDate() {
       const map = {}
-      const linked = this.linkedEntryIds
       for (const entry of this.entries) {
-        if (entry.type !== 'event' && linked.has(entry.id)) continue
-        // 日程按 start_at 归位；待办 / 备忘按「导入到日程」的日期归位，同一条可出现在多个日期
-        const keys =
-          entry.type === 'event'
-            ? [this.details[entry.id]?.dateKey].filter(Boolean)
-            : entry.imported_dates || []
-        for (const key of keys) {
-          if (!map[key]) map[key] = []
-          map[key].push(entry)
-        }
+        const key = this.details[entry.id]?.dateKey
+        if (!key) continue
+        if (!map[key]) map[key] = []
+        if (!map[key].some((item) => item.id === entry.id)) map[key].push(entry)
       }
       Object.values(map).forEach((list) => {
         list.sort((a, b) => {
@@ -166,6 +131,10 @@ export const useCalendarStore = defineStore('calendar', {
         })
       })
       return map
+    },
+    listGroups() {
+      const keys = Object.keys(this.entriesByDate).sort()
+      return keys.map((key) => ({ dateKey: key, entries: this.entriesByDate[key] }))
     },
   },
 
@@ -177,15 +146,59 @@ export const useCalendarStore = defineStore('calendar', {
         const data = await getCalendar({
           from,
           to,
-          include_completed: true,
+          type: this.filters.type,
+          include_completed: this.filters.includeCompleted,
         })
         this.entries = data.entries
+        this.tags = data.tags
+        this.entryTags = data.entry_tags
         this.overview = data.overview
         this.navCounts = data.nav_counts
-        this.details = data.details || {}
+        this.details = this.buildDetails(data)
       } finally {
         this.loading = false
       }
+    },
+
+    buildDetails(data) {
+      const details = {}
+      const events = new Map(data.calendar_event_details.map((item) => [item.entry_id, item]))
+      const todos = new Map(data.todo_details.map((item) => [item.entry_id, item]))
+      const notes = new Map(data.note_details.map((item) => [item.entry_id, item]))
+      const tagsByEntry = data.entry_tags.reduce((acc, relation) => {
+        const tag = data.tags.find((item) => item.id === relation.tag_id)
+        if (!tag) return acc
+        if (!acc[relation.entry_id]) acc[relation.entry_id] = []
+        acc[relation.entry_id].push(tag)
+        return acc
+      }, {})
+
+      for (const entry of data.entries) {
+        if (entry.type === 'event') {
+          const detail = events.get(entry.id)
+          details[entry.id] = {
+            ...detail,
+            dateKey: detail?.start_at?.slice(0, 10) || '',
+            sortKey: detail?.start_at || '',
+          }
+        } else if (entry.type === 'todo') {
+          const detail = todos.get(entry.id)
+          details[entry.id] = {
+            ...detail,
+            dateKey: detail?.due_at?.slice(0, 10) || '',
+            sortKey: detail?.due_at || '',
+          }
+        } else {
+          const detail = notes.get(entry.id)
+          details[entry.id] = {
+            ...detail,
+            dateKey: entry.created_at.slice(0, 10),
+            sortKey: entry.created_at,
+          }
+        }
+        details[entry.id].tags = tagsByEntry[entry.id] || []
+      }
+      return details
     },
 
     async loadSummary() {
@@ -202,6 +215,21 @@ export const useCalendarStore = defineStore('calendar', {
       }
     },
 
+    setType(type) {
+      this.filters.type = type
+      return this.load()
+    },
+
+    toggleIncludeCompleted() {
+      this.filters.includeCompleted = !this.filters.includeCompleted
+      return this.load()
+    },
+
+    clearFilters() {
+      this.filters.type = null
+      return this.load()
+    },
+
     /** 往前 / 往后翻页：月视图按月，周视图按周，日视图按天 */
     async shift(offset) {
       if (this.view === 'week' || this.view === 'day') {
@@ -215,9 +243,13 @@ export const useCalendarStore = defineStore('calendar', {
       await this.load()
     },
 
+    async shiftMonth(offset) {
+      await this.shift(offset)
+    },
+
     async goToday() {
       this.activeDate = TODAY_KEY
-      this.cursor = new Date()
+      this.cursor = parseDateKey(TODAY_KEY)
       await this.load()
     },
 
@@ -233,6 +265,7 @@ export const useCalendarStore = defineStore('calendar', {
         title: '',
         description: '',
         completion_status: type === 'todo' ? 'pending' : null,
+        tags: [],
         linked_notes: [],
         detail:
           type === 'todo'
@@ -251,47 +284,43 @@ export const useCalendarStore = defineStore('calendar', {
       this.drawerLoading = true
       this.hoverPreview.visible = false
       try {
-        const known = this.entries.find((item) => item.id === entryId)
-        this.drawerEntry = await getEntry(entryId, known?.type)
+        this.drawerEntry = await getEntry(entryId)
       } finally {
         this.drawerLoading = false
       }
     },
 
-    /** 保存抽屉里的条目：draft 走新建，其余走更新（带 revision 与完整 patch） */
+    /** 保存抽屉中打开的修订版本。 */
     async saveEntry(payload) {
       const entry = this.drawerEntry
       if (!entry) return
       const title = (payload?.title || entry.title || '').trim() || '未命名条目'
       const description = payload?.description ?? entry.description ?? ''
       if (entry.id === 'draft') {
-        await createEntry({
-          type: entry.type,
-          title,
-          description,
-          detail: entry.detail || {},
-          related_refs: entry.related_refs || [],
-        })
+        const created = await createEntry({ type: entry.type, title, description, detail: payload?.detail ?? entry.detail, key: payload?.key })
+        if (entry.related_refs?.length) await setEntryRelatedRefs(created.id, entry.related_refs)
+        if (created.type === 'todo' && payload?.completionStatus === 'completed') {
+          await updateEntry(created.id, { completion_status: 'completed', revision: created.revision })
+        }
       } else {
         await updateEntry(entry.id, {
-          type: entry.type,
-          revision: entry.version,
           title,
           description,
-          detail: entry.detail || {},
-          related_refs: entry.related_refs || [],
           completion_status: payload?.completionStatus,
           priority: payload?.priority,
+          detail: payload?.detail ?? entry.detail,
+          revision: payload?.revision ?? entry.revision,
+          scope: payload?.scope,
         })
       }
-      this.closeEntry()
+      if (this.drawerEntry === entry) this.closeEntry()
       await this.load()
     },
 
-    async removeEntry(id) {
-      // 草稿还没落库，直接关闭即可
-      if (id !== 'draft') await deleteEntry(id, this.drawerEntry?.type)
-      this.closeEntry()
+    async removeEntry(id, scope, revision) {
+      const entry = this.drawerEntry
+      await deleteEntry(id, revision ?? (entry?.id === id ? entry.revision : undefined), scope)
+      if (this.drawerEntry === entry && entry?.id === id) this.closeEntry()
       await this.load()
     },
 

@@ -12,6 +12,8 @@ const items = [
   { key: 'calendar', icon: 'calendar-days', label: '我的日程', countKey: 'calendar' },
   { key: 'todos', icon: 'square-check', label: '待办中心', countKey: 'todos' },
   { key: 'notes', icon: 'notebook-pen', label: '备忘笔记', countKey: 'notes' },
+  { key: 'library', icon: 'file-text', label: '资料库' },
+  { key: 'recycle', icon: 'trash', label: '回收箱' },
 ]
 </script>
 
@@ -34,7 +36,7 @@ const items = [
         >
           <AppIcon :name="item.icon" :size="18" />
           <span class="nav-item__name">{{ item.label }}</span>
-          <span class="nav-item__count">{{ counts[item.countKey] }}</span>
+          <span v-if="item.countKey" class="nav-item__count">{{ counts[item.countKey] }}</span>
         </button>
       </li>
     </ul>

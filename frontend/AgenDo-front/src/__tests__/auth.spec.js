@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { fetchSession, login, logout } from '@/api'
+import { mockRequest } from '@/api/mock/server'
+
+const fetchSession = () => mockRequest('/session')
+const login = body => mockRequest('/session', { method: 'POST', body, login: true })
+const logout = () => mockRequest('/session', { method: 'DELETE' })
 
 describe('会话（mock 模式）', () => {
   beforeEach(() => {

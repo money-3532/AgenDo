@@ -1,20 +1,20 @@
 <script setup>
-import { computed, onMounted, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useWorkspaceStore } from '@/stores/workspace'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import ImportDateModal from '@/components/ImportDateModal.vue'
+import { useCalendarStore } from '@/stores/calendar'
 import NoteEditor from '@/components/notes/NoteEditor.vue'
 
 const route = useRoute()
 const router = useRouter()
 const ws = useWorkspaceStore()
+const calendar = useCalendarStore()
+const arrangeEntry = ref(null)
 
 const activeNote = computed(() => ws.notes.find((note) => note.id === route.params.id) || null)
-
-onMounted(() => {
-  if (!ws.notes.length) ws.loadNotes()
-})
 
 watch(
   () => [ws.notes.length, route.params.id],
@@ -30,7 +30,7 @@ watch(
 
 <template>
   <AppLayout>
-    <NoteEditor v-if="activeNote" :note="activeNote" />
+    <NoteEditor v-if="activeNote" :key="activeNote.id" :note="activeNote" @arrange="arrangeEntry = $event" />
 
     <div v-else class="placeholder">
       <span class="placeholder__icon">
@@ -39,6 +39,7 @@ watch(
       <p class="placeholder__title">正在打开笔记…</p>
       <p class="placeholder__hint">在左侧列表选择一篇笔记，或点击加号新建。</p>
     </div>
+    <ImportDateModal :visible="!!arrangeEntry" :entry="arrangeEntry" @close="arrangeEntry = null" @saved="calendar.load" />
   </AppLayout>
 </template>
 

@@ -1,102 +1,94 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import { noteLink, parseRuns, renderRuns } from '@/utils/note-runs'
 
-const props = defineProps({
-  block: { type: Object, required: true },
-})
-const emit = defineEmits(['update', 'toggle', 'import', 'add-after', 'remove'])
-
+const props = defineProps({ block: { type: Object, required: true }, disabled: Boolean })
+const emit = defineEmits(['update', 'toggle', 'add-after', 'remove'])
 const field = ref(null)
+const link = ref('')
+const linkOpen = ref(false)
+const linkError = ref('')
+let selection
 
-const resize = () => {
-  const el = field.value
-  if (!el) return
-  el.style.height = 'auto'
-  el.style.height = `${el.scrollHeight}px`
+function refresh() {
+  if (field.value && document.activeElement !== field.value) renderRuns(field.value, props.block.runs)
 }
+onMounted(refresh)
+watch(() => props.block.runs, refresh, { flush: 'post' })
 
-const onInput = (event) => {
-  emit('update', event.target.value)
-  resize()
+function update() {
+  emit('update', parseRuns(field.value))
 }
-
-watch(() => props.block.content, () => nextTick(resize))
-onMounted(() => nextTick(resize))
-
-const placeholder = computed(() => {
-  switch (props.block.block_type) {
-    case 'heading':
-      return '小标题'
-    case 'todo':
-      return '待办事项'
-    case 'quote':
-      return '引用一段话'
-    case 'bullet':
-      return '列表项'
-    default:
-      return '输入正文，或按「添加块」插入其他类型'
-  }
-})
+function format(command, value) {
+  field.value.focus()
+  document.execCommand('styleWithCSS', false, false)
+  document.execCommand(command, false, value)
+  update()
+}
+function openLink() {
+  const current = window.getSelection()
+  selection = current?.rangeCount && field.value.contains(current.anchorNode) && field.value.contains(current.focusNode) ? current.getRangeAt(0).cloneRange() : null
+  link.value = ''
+  linkError.value = selection && !selection.collapsed ? '' : '请先选中需要添加链接的文字。'
+  linkOpen.value = true
+}
+function addLink() {
+  const url = noteLink(link.value)
+  if (!url) { linkError.value = '请输入有效的网页链接'; return }
+  if (!selection || selection.collapsed) return
+  field.value.focus()
+  const ranges = window.getSelection()
+  ranges.removeAllRanges()
+  ranges.addRange(selection)
+  format('createLink', url)
+  linkOpen.value = false
+}
+function openSavedLink(event) {
+  const url = noteLink(event.target.closest('a')?.getAttribute('href'))
+  if (url) window.open(url, '_blank', 'noopener')
+}
+function paste(event) {
+  document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
+  update()
+}
 </script>
 
 <template>
-  <div class="block" :class="[`block--${block.block_type}`, { 'block--checked': block.checked }]">
+  <div class="block" :class="{ 'block--checked': block.checked }">
     <div class="block__rail">
-      <button class="block__rail-button" type="button" aria-label="在下方插入块" @click="$emit('add-after')">
-        <AppIcon name="plus" :size="12" />
-      </button>
-      <button class="block__rail-button" type="button" aria-label="删除块" @click="$emit('remove')">
-        <AppIcon name="trash" :size="12" />
-      </button>
+      <button class="block__rail-button" type="button" aria-label="在下方插入块" :disabled="disabled" @click="$emit('add-after')"><AppIcon name="plus" :size="12" /></button>
+      <button class="block__rail-button" type="button" aria-label="删除块" :disabled="disabled" @click="$emit('remove')"><AppIcon name="trash" :size="12" /></button>
     </div>
-
     <div class="block__body">
-      <template v-if="block.block_type === 'divider'">
-        <span class="block__divider" aria-hidden="true"></span>
-      </template>
-
-      <template v-else-if="block.block_type === 'todo'">
-        <button
-          class="block__check"
-          :class="{ 'block__check--on': block.checked }"
-          type="button"
-          :aria-label="block.checked ? '标记为未完成' : '标记为已完成'"
-          @click="$emit('toggle')"
-        >
-          <AppIcon v-if="block.checked" name="check" :size="10" :stroke-width="2.6" />
-        </button>
-        <textarea
-          ref="field"
-          class="block__input block__input--todo"
-          :value="block.content"
-          :placeholder="placeholder"
-          rows="1"
-          @input="onInput"
-        ></textarea>
-        <button class="block__import" type="button" @click="$emit('import')">
-          <AppIcon name="import" :size="12" />
-          导入待办
-        </button>
-      </template>
-
-      <template v-else>
-        <span v-if="block.block_type === 'bullet'" class="block__bullet" aria-hidden="true"></span>
-        <textarea
-          ref="field"
-          class="block__input"
-          :class="`block__input--${block.block_type}`"
-          :value="block.content"
-          :placeholder="placeholder"
-          rows="1"
-          @input="onInput"
-        ></textarea>
-      </template>
+      <button v-if="block.checked !== undefined" class="block__check" :class="{ 'block__check--on': block.checked }"
+        type="button" :aria-label="block.checked ? '标记为未完成' : '标记为已完成'" :disabled="disabled" @click="$emit('toggle')">
+        <AppIcon v-if="block.checked" name="check" :size="10" />
+      </button>
+      <span v-if="block.bullet === true" class="block__bullet"></span>
+      <span v-else-if="block.bullet">{{ block.bullet }}.</span>
+      <div class="block__editor">
+        <div ref="field" class="block__input" :contenteditable="!disabled" role="textbox" aria-label="备忘正文" aria-multiline="true"
+          @input="update" @paste.prevent="paste" @drop.prevent @click.ctrl.prevent="openSavedLink"></div>
+        <div class="block__format" role="toolbar" aria-label="正文格式">
+          <button type="button" aria-label="粗体" :disabled="disabled" @mousedown.prevent @click="format('bold')"><AppIcon name="bold" :size="13" /></button>
+          <button type="button" aria-label="斜体" :disabled="disabled" @mousedown.prevent @click="format('italic')"><AppIcon name="italic" :size="13" /></button>
+          <button type="button" :disabled="disabled" @mousedown.prevent @click="openLink">链接</button>
+          <button type="button" :disabled="disabled" @mousedown.prevent @click="format('unlink')">移除链接</button>
+        </div>
+        <form v-if="linkOpen" class="block__format" @submit.prevent="addLink">
+          <input v-model="link" aria-label="链接地址" type="url" />
+          <button type="submit" :disabled="!selection || selection.collapsed">应用</button>
+          <button type="button" @click="linkOpen = false">取消</button>
+          <span v-if="linkError" role="alert">{{ linkError }}</span>
+        </form>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.block__editor { flex: 1; min-width: 0; } .block__input { min-height: 1.75em; white-space: pre-wrap; overflow-wrap: anywhere; } .block__input :deep(a) { color: var(--color-brand); text-decoration: underline; } .block__format { display: flex; gap: var(--space-8); flex-wrap: wrap; margin-top: var(--space-4); font-size: var(--font-size-11); color: var(--color-text-secondary); } .block__format { opacity: 0; } .block:hover .block__format, .block:focus-within .block__format { opacity: 1; } .block__format input { border: 1px solid var(--color-border-input); background: var(--color-bg-input); color: var(--color-text-primary); }
 .block {
   position: relative;
   display: flex;
