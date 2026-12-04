@@ -74,7 +74,6 @@ const onDocumentClick = (event) => {
 
 onMounted(() => {
   document.addEventListener('mousedown', onDocumentClick)
-  ai.bootstrap()
   scrollToBottom()
 })
 
@@ -176,7 +175,7 @@ onBeforeUnmount(() => {
           @keyup.enter="send"
         />
 
-        <button class="composer__send" type="button" aria-label="发送" :disabled="!ai.draft.trim()" @click="send">
+        <button class="composer__send" type="button" aria-label="发送" :disabled="(!ai.draft.trim() && !ai.attachment) || ai.thinking" @click="send">
           <AppIcon name="send" :size="14" />
         </button>
       </footer>

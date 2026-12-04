@@ -19,7 +19,6 @@ import TooltipText from '@/components/ui/TooltipText.vue'
 import ImportDateModal from '@/components/ImportDateModal.vue'
 import EntryHoverPreview from '@/components/panel/EntryHoverPreview.vue'
 import TodoFilterPanel from '@/components/todos/TodoFilterPanel.vue'
-import { importToCalendar, removeFromCalendar, removeFromTodos } from '@/api'
 
 const cal = useCalendarStore()
 const ws = useWorkspaceStore()
@@ -48,11 +47,7 @@ const clearFilters = () => {
   filterCustomDate.value = ''
 }
 
-onMounted(() => {
-  if (!ws.todos.length) ws.loadTodos()
-  if (!ws.notes.length) ws.loadNotes()
-  if (!cal.entries.length) cal.load()
-})
+onMounted(() => cal.entries.length ? undefined : cal.load())
 
 onBeforeUnmount(() => {
   clearTimeout(previewHideTimer)
@@ -76,12 +71,7 @@ const sortTodos = (list) => {
   return sorted
 }
 
-/** 已逾期：未完成且截止日期早于今天 */
-const isOverdue = (entry) => {
-  if (entry.completion_status === 'completed') return false
-  const key = dueKey(entry)
-  return !!key && key < TODAY_KEY
-}
+const isOverdue = (entry) => ws.todoDetails[entry.id]?.display_status === 'OVERDUE'
 
 /** 多条件交集筛选：优先级 / 状态 / 时间，组内多选、组间交集 */
 const filteredTodos = computed(() =>
@@ -93,7 +83,8 @@ const filteredTodos = computed(() =>
     if (filterStatus.value.length) {
       const matchesStatus = filterStatus.value.some((status) => {
         if (status === 'completed') return entry.completion_status === 'completed'
-        if (status === 'pending') return entry.completion_status === 'pending'
+        if (status === 'canceled') return entry.completion_status === 'canceled'
+        if (status === 'pending') return entry.completion_status === 'pending' && !isOverdue(entry)
         return isOverdue(entry)
       })
       if (!matchesStatus) return false
@@ -131,12 +122,13 @@ const groups = computed(() => {
   if (filterTime.value === 'no_due') return [{ key: 'no_due', label: '无截止日期', entries: scopeTodos.value }]
   const map = new Map()
   for (const entry of scopeTodos.value) {
-    const key = dueKey(entry) || TODAY_KEY
+    const key = dueKey(entry) || 'no_due'
     if (!map.has(key)) map.set(key, [])
     map.get(key).push(entry)
   }
   const keys = [...map.keys()].sort()
   return keys.map((key) => {
+    if (key === 'no_due') return { key, label: '无截止日期', entries: map.get(key) }
     const weekday = WEEKDAY_LABELS[(parseDateKey(key).getDay() + 6) % 7]
     const label =
       filterTime.value === 'week'
@@ -146,10 +138,9 @@ const groups = computed(() => {
   })
 })
 
-const tagList = (entry) => ws.todoTags[entry.id] || []
 
 const progress = computed(() => {
-  const list = scopeTodos.value
+  const list = scopeTodos.value.filter(entry => entry.completion_status !== 'canceled')
   const done = list.filter((entry) => entry.completion_status === 'completed').length
   return { done, total: list.length, percent: list.length ? Math.round((done / list.length) * 100) : 0 }
 })
@@ -160,14 +151,6 @@ const progressHint = computed(() => {
   if (activeTab.value === 'today') return `保持节奏，还剩 ${remain} 项待完成。`
   return `还剩 ${remain} 项待完成，周五前收尾。`
 })
-
-/** 按标签统计同样来自当前范围的待办数据 */
-const tagBreakdown = computed(() =>
-  ws.tags.map((tag) => ({
-    ...tag,
-    count: scopeTodos.value.filter((entry) => tagList(entry).some((item) => item.id === tag.id)).length,
-  })),
-)
 
 const todayEvents = computed(() =>
   cal.entries
@@ -181,49 +164,17 @@ const todayEvents = computed(() =>
     .slice(0, 4),
 )
 
-/** 待办导入到日程：打开日期选择弹窗 */
+/** 待办安排到日历：打开日期选择弹窗 */
 const openImport = (entry) => {
   const fresh = ws.todos.find((t) => t.id === entry.id) || entry
   importModalEntry.value = fresh
   importModalVisible.value = true
 }
 
-const refreshImportEntry = () => {
-  if (!importModalEntry.value) return
-  const id = importModalEntry.value.id
-  const fresh = ws.todos.find((t) => t.id === id) || cal.entries.find((e) => e.id === id)
-  if (fresh) importModalEntry.value = fresh
-}
-
-const handleImportConfirm = async (dateKey) => {
-  const entry = importModalEntry.value
-  if (!entry || !dateKey) return
-  await importToCalendar(entry.id, dateKey)
-  await Promise.all([cal.load(), ws.loadTodos()])
-  refreshImportEntry()
-  ws.showToast(`已导入到日程：${formatDateCN(dateKey)}`)
-}
-
-const handleImportRemove = async (dateKey) => {
-  const entry = importModalEntry.value
-  if (!entry) return
-  await removeFromCalendar(entry.id, dateKey)
-  await Promise.all([cal.load(), ws.loadTodos()])
-  refreshImportEntry()
-  ws.showToast('已从日程移除')
-}
-
 const closeImportModal = () => {
   importModalVisible.value = false
   importModalEntry.value = null
 }
-
-/** 导入到待办中心的笔记（不污染 ws.todos 统计，仅在列表层混入展示） */
-const importedNotes = computed(() =>
-  [...ws.notes]
-    .filter((note) => note.imported_to_todos)
-    .sort((a, b) => (b.updated_at || b.created_at || '').localeCompare(a.updated_at || a.created_at || '')),
-)
 
 /** 关联引用以日历条目副本为准，避免工作区列表缓存未包含最新关联 */
 const freshEntry = (entry) => cal.entries.find((item) => item.id === entry.id) || entry
@@ -271,20 +222,6 @@ const scheduleHideNotePreview = () => {
   }, PREVIEW_HIDE_DELAY)
 }
 
-const showNotePreview = (note, event) => {
-  cancelHideNotePreview()
-  previewHovered = false
-  notePreview.value = {
-    visible: true,
-    entry: note,
-    detail: null,
-    related: resolveRelated(freshEntry(note)),
-    x: event?.clientX || 0,
-    y: event?.clientY || 0,
-    anchorEl: event?.currentTarget || null,
-  }
-}
-
 const hideNotePreview = () => {
   cancelHideNotePreview()
   previewHovered = false
@@ -318,16 +255,6 @@ const openPreviewEntry = (id) => {
   }
 }
 
-const goNote = (note) => {
-  hideNotePreview()
-  router.push(`/notes/${note.id}`)
-}
-
-const handleRemoveNoteFromTodos = async (note) => {
-  await removeFromTodos(note.id)
-  await ws.loadNotes()
-  ws.showToast('已从待办中心移除')
-}
 </script>
 
 <template>
@@ -351,35 +278,6 @@ const handleRemoveNoteFromTodos = async (note) => {
           </header>
 
           <div class="todo-card__body">
-            <section v-if="importedNotes.length" class="note-import">
-              <p class="note-import__label">导入的笔记</p>
-              <ul class="note-import__items">
-                <li v-for="note in importedNotes" :key="note.id">
-                  <div
-                    class="note-import-row"
-                    @mouseenter="showNotePreview(note, $event)"
-                    @mouseleave="scheduleHideNotePreview"
-                  >
-                    <span class="note-import-row__icon" aria-hidden="true">
-                      <AppIcon name="file-text" :size="12" />
-                    </span>
-                    <button class="note-import-row__main" type="button" @click="goNote(note)">
-                      <TooltipText class="note-import-row__title" :text="note.title" />
-                      <span class="note-import-row__meta">笔记</span>
-                    </button>
-                    <button
-                      class="note-import-row__remove"
-                      type="button"
-                      aria-label="从待办中心移除"
-                      title="从待办中心移除该导入"
-                      @click.stop="handleRemoveNoteFromTodos(note)"
-                    >
-                      <AppIcon name="x" :size="11" />
-                    </button>
-                  </div>
-                </li>
-              </ul>
-            </section>
 
             <section v-for="group in groups" :key="group.key" class="todo-group">
               <p v-if="group.label" class="todo-group__label">{{ group.label }}</p>
@@ -395,7 +293,7 @@ const handleRemoveNoteFromTodos = async (note) => {
                     <button
                       class="todo-row__check"
                       type="button"
-                      :aria-label="entry.completion_status === 'completed' ? '标记为未完成' : '标记为已完成'"
+                      :aria-label="entry.completion_status === 'pending' ? '标记为已完成' : '重开待办'"
                       @click="ws.toggleTodo(entry.id)"
                     >
                       <AppIcon
@@ -413,19 +311,16 @@ const handleRemoveNoteFromTodos = async (note) => {
                       </span>
                     </button>
 
-                    <span v-if="activeTab === 'today'" class="todo-row__time">{{ dueTime(entry) }}</span>
-                    <span v-else class="todo-row__aside">
-                      <template v-if="entry.completion_status === 'completed'">{{ tagList(entry)[0]?.name }}</template>
-                      <template v-else-if="dueKey(entry) === TODAY_KEY">{{ tagList(entry)[0]?.name }} · {{ dueTime(entry) }}</template>
-                      <template v-else>{{ tagList(entry)[0]?.name }}</template>
+                    <span class="todo-row__aside">
+                      {{ entry.completion_status === 'completed' ? '已完成' : entry.completion_status === 'canceled' ? '已取消' : isOverdue(entry) ? '已逾期' : '' }}
+                      {{ dueTime(entry) }}
                     </span>
 
                     <button
                       class="todo-row__import"
-                      :class="{ 'todo-row__import--active': entry.imported_dates && entry.imported_dates.length }"
+
                       type="button"
-                      :aria-label="`导入「${entry.title}」到日程`"
-                      :title="entry.imported_dates && entry.imported_dates.length ? `已导入到日程（${entry.imported_dates.length}）` : '导入到日程'"
+                      :aria-label="`将「${entry.title}」安排到日历`" title="安排到日历"
                       @click.stop="openImport(entry)"
                     >
                       <AppIcon name="import" :size="12" />
@@ -435,7 +330,7 @@ const handleRemoveNoteFromTodos = async (note) => {
               </ul>
             </section>
 
-            <p v-if="!scopeTodos.length && !importedNotes.length" class="todo-card__empty">这里还没有待办，点击右上角新建一条。</p>
+            <p v-if="!scopeTodos.length" class="todo-card__empty">这里还没有待办，点击右上角新建一条。</p>
           </div>
         </section>
 
@@ -451,17 +346,6 @@ const handleRemoveNoteFromTodos = async (note) => {
               <span class="side-card__fill" :style="{ width: `${progress.percent}%` }"></span>
             </span>
             <p class="side-card__hint">{{ progressHint }}</p>
-          </section>
-
-          <section class="side-card">
-            <h4 class="side-card__title">按标签</h4>
-            <ul class="tag-list">
-              <li v-for="tag in tagBreakdown" :key="tag.id" class="tag-list__row">
-                <i class="tag-list__dot" :style="{ background: tag.color }"></i>
-                <span>{{ tag.name }}</span>
-                <span class="tag-list__count">{{ tag.count }}</span>
-              </li>
-            </ul>
           </section>
 
           <section v-if="activeTab === 'today'" class="side-card">
@@ -492,8 +376,7 @@ const handleRemoveNoteFromTodos = async (note) => {
       :visible="importModalVisible"
       :entry="importModalEntry"
       @close="closeImportModal"
-      @import="handleImportConfirm"
-      @remove="handleImportRemove"
+      @saved="cal.load"
     />
   </AppLayout>
 </template>

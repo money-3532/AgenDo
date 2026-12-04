@@ -6,7 +6,6 @@ import {
   getSidebarSummary,
   createEntry,
   updateEntry,
-  updateEntryTags,
   deleteEntry,
 } from '@/api'
 import {
@@ -33,13 +32,13 @@ export const useCalendarStore = defineStore('calendar', {
   state: () => ({
     loading: false,
     summary: null,
-    cursor: new Date(),
+    cursor: parseDateKey(TODAY_KEY),
     activeDate: TODAY_KEY,
     view: 'month',
     sidebarWidth: 280,
     sidebarHidden: false,
     sidebarDragging: false,
-    filters: { tagId: null, type: null, includeCompleted: true },
+    filters: { type: null, includeCompleted: true },
     entries: [],
     details: {},
     tags: [],
@@ -115,31 +114,13 @@ export const useCalendarStore = defineStore('calendar', {
       const { year, month } = this.monthRange
       return buildMonthCells({ year, month })
     },
-    /** 已被日程关联的待办 / 备忘 id：这些条目只在日程悬浮窗内展示，不在日历表面列举 */
-    linkedEntryIds(state) {
-      const ids = new Set()
-      for (const entry of state.entries) {
-        if (entry.type !== 'event') continue
-        for (const ref of entry.related_refs || []) {
-          if (ref?.id) ids.add(ref.id)
-        }
-      }
-      return ids
-    },
     entriesByDate() {
       const map = {}
-      const linked = this.linkedEntryIds
       for (const entry of this.entries) {
-        if (entry.type !== 'event' && linked.has(entry.id)) continue
-        // 日程按 start_at 归位；待办 / 备忘按「导入到日程」的日期归位，同一条可出现在多个日期
-        const keys =
-          entry.type === 'event'
-            ? [this.details[entry.id]?.dateKey].filter(Boolean)
-            : entry.imported_dates || []
-        for (const key of keys) {
-          if (!map[key]) map[key] = []
-          map[key].push(entry)
-        }
+        const key = this.details[entry.id]?.dateKey
+        if (!key) continue
+        if (!map[key]) map[key] = []
+        map[key].push(entry)
       }
       Object.values(map).forEach((list) => {
         list.sort((a, b) => {
@@ -149,9 +130,6 @@ export const useCalendarStore = defineStore('calendar', {
         })
       })
       return map
-    },
-    activeTag() {
-      return this.filters.tagId ? this.tags.find((tag) => tag.id === this.filters.tagId) : null
     },
     listGroups: (state) => {
       const keys = Object.keys(this.entriesByDate).sort()
@@ -167,7 +145,6 @@ export const useCalendarStore = defineStore('calendar', {
         const data = await getCalendar({
           from,
           to,
-          tag_id: this.filters.tagId,
           type: this.filters.type,
           include_completed: this.filters.includeCompleted,
         })
@@ -237,25 +214,19 @@ export const useCalendarStore = defineStore('calendar', {
       }
     },
 
-    setTag(tagId) {
-      this.filters.tagId = tagId
-      this.load()
-    },
-
     setType(type) {
       this.filters.type = type
-      this.load()
+      return this.load()
     },
 
     toggleIncludeCompleted() {
       this.filters.includeCompleted = !this.filters.includeCompleted
-      this.load()
+      return this.load()
     },
 
     clearFilters() {
-      this.filters.tagId = null
       this.filters.type = null
-      this.load()
+      return this.load()
     },
 
     /** 往前 / 往后翻页：月视图按月，周视图按周，日视图按天 */
@@ -277,7 +248,7 @@ export const useCalendarStore = defineStore('calendar', {
 
     async goToday() {
       this.activeDate = TODAY_KEY
-      this.cursor = new Date()
+      this.cursor = parseDateKey(TODAY_KEY)
       await this.load()
     },
 
@@ -318,31 +289,36 @@ export const useCalendarStore = defineStore('calendar', {
       }
     },
 
-    /** 保存抽屉里的条文条目：draft 走新建，其余走更新（只写本地 mock） */
+    /** 保存抽屉中打开的修订版本。 */
     async saveEntry(payload) {
       const entry = this.drawerEntry
       if (!entry) return
       const title = (payload?.title || entry.title || '').trim() || '未命名条目'
       const description = payload?.description ?? entry.description ?? ''
       if (entry.id === 'draft') {
-        const created = await createEntry({ type: entry.type, title, description, detail: entry.detail || {} })
-        if (payload?.tags?.length) await updateEntryTags(created.id, payload.tags.map((tag) => tag.id))
+        const created = await createEntry({ type: entry.type, title, description, detail: payload?.detail ?? entry.detail, key: payload?.key })
+        if (created.type === 'todo' && payload?.completionStatus === 'completed') {
+          await updateEntry(created.id, { completion_status: 'completed', revision: created.revision })
+        }
       } else {
         await updateEntry(entry.id, {
           title,
           description,
           completion_status: payload?.completionStatus,
           priority: payload?.priority,
+          detail: payload?.detail ?? entry.detail,
+          revision: payload?.revision ?? entry.revision,
+          scope: payload?.scope,
         })
-        if (payload?.tags) await updateEntryTags(entry.id, payload.tags.map((tag) => tag.id))
       }
-      this.closeEntry()
+      if (this.drawerEntry === entry) this.closeEntry()
       await this.load()
     },
 
-    async removeEntry(id) {
-      await deleteEntry(id)
-      this.closeEntry()
+    async removeEntry(id, scope, revision) {
+      const entry = this.drawerEntry
+      await deleteEntry(id, revision ?? (entry?.id === id ? entry.revision : undefined), scope)
+      if (this.drawerEntry === entry && entry?.id === id) this.closeEntry()
       await this.load()
     },
 

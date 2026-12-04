@@ -22,10 +22,9 @@ defineEmits([
   'select',
   'open-ai',
   'select-note',
-  'select-list',
-  'create-context',
   'import-note',
-  'import-note-todos',
+  'sign-out',
+  'account-settings',
 ])
 </script>
 
@@ -57,7 +56,7 @@ defineEmits([
       <button class="collapsed-action" type="button" aria-label="切换主题">
         <AppIcon name="sun" :size="18" />
       </button>
-      <UserAccount :user="user" class="sidebar__account" />
+      <UserAccount :user="user" class="sidebar__account" @sign-out="$emit('sign-out')" @switch-account="$emit('sign-out')" @account-settings="$emit('account-settings')" />
     </template>
 
     <template v-else>
@@ -66,15 +65,12 @@ defineEmits([
         v-if="context"
         :context="context"
         @select-note="$emit('select-note', $event)"
-        @select-list="$emit('select-list', $event)"
-        @create="$emit('create-context', $event)"
         @import-note="$emit('import-note', $event)"
-        @import-note-todos="$emit('import-note-todos', $event)"
       />
       <TodayBriefing v-if="!context" :briefing="briefing" />
       <span class="sidebar__spacer" aria-hidden="true"></span>
       <ThemeSwitch />
-      <UserAccount :user="user" />
+      <UserAccount :user="user" @sign-out="$emit('sign-out')" @switch-account="$emit('sign-out')" @account-settings="$emit('account-settings')" />
     </template>
   </aside>
 </template>

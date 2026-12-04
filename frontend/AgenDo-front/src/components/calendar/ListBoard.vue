@@ -8,7 +8,7 @@ const props = defineProps({
   groups: { type: Array, default: () => [] },
   details: { type: Object, default: () => ({}) },
 })
-defineEmits(['select', 'hover', 'leave', 'remove-import'])
+defineEmits(['select', 'hover', 'leave'])
 
 const typeIcon = (type) => {
   if (type === 'event') return 'calendar'
@@ -61,16 +61,6 @@ const timeOf = (entry) => {
               <AppIcon v-if="entry.completion_status === 'completed'" name="check" :size="13" />
               <AppIcon v-else name="chevron-right" :size="14" />
             </span>
-          </button>
-          <button
-            v-if="entry.type !== 'event'"
-            class="list-entry__remove"
-            type="button"
-            aria-label="从日程移除"
-            title="从日程移除该导入"
-            @click.stop="$emit('remove-import', { entry, dateKey: group.dateKey })"
-          >
-            <AppIcon name="x" :size="11" />
           </button>
         </li>
       </ul>

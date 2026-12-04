@@ -1,16 +1,36 @@
 <script setup>
-import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { login } from '@/api'
+import { accountCapabilities } from '@/api/accounts'
+import AccountVerificationForm from '@/components/AccountVerificationForm.vue'
 
 const router = useRouter()
-const email = ref('')
+const route = useRoute()
+const identifier = ref('')
+const method = ref('username')
 const password = ref('')
 const showPassword = ref(false)
-const remember = ref(true)
 const loading = ref(false)
 const error = ref('')
+const notice = ref('')
+const capabilities = ref({ registration: false, email: false, phone: false })
+const mode = computed(() => route.name === 'register' ? 'REGISTER' : route.name === 'reset-password' ? 'RESET' : '')
+const labels = { username: '用户名', email: '邮箱', phone: '手机号' }
+const canVerify = computed(() => capabilities.value.email || capabilities.value.phone)
+
+onMounted(async () => {
+  try { capabilities.value = await accountCapabilities() } catch { /* Older backends still support login. */ }
+})
+
+async function completed(account) {
+  notice.value = account ? '账号已注册，请登录。' : '密码已重设，请使用新密码登录。'
+  identifier.value = account?.username ?? ''
+  method.value = 'username'
+  password.value = ''
+  await router.replace({ name: 'login', query: { redirect: route.query.redirect } })
+}
 
 const metrics = [
   { value: '20,000+', label: '企业客户' },
@@ -22,8 +42,9 @@ const submit = async () => {
   error.value = ''
   loading.value = true
   try {
-    await login({ email: email.value, password: password.value })
-    router.push('/')
+    await login({ identifier: identifier.value, method: method.value, password: password.value })
+    const redirect = route.query.redirect
+    await router.replace(typeof redirect === 'string' && /^\/(?![\/\\])/.test(redirect) ? redirect : '/')
   } catch (err) {
     error.value = err.message || '登录失败，请稍后重试'
   } finally {
@@ -56,7 +77,17 @@ const submit = async () => {
     </section>
 
     <section class="login__panel">
-      <form class="login-form" @submit.prevent="submit">
+      <div v-if="mode" class="login-form">
+        <h2 class="login-form__title">{{ mode === 'REGISTER' ? '注册账号' : '找回密码' }}</h2>
+        <p v-if="mode === 'REGISTER' && !capabilities.registration" role="status">暂未开放注册。</p>
+        <AccountVerificationForm
+          v-else :key="mode" :purpose="mode"
+          :email-available="capabilities.email" :phone-available="capabilities.phone"
+          @complete="completed"
+        />
+        <router-link class="login-form__link" :to="{ name: 'login', query: route.query }">返回登录</router-link>
+      </div>
+      <form v-else class="login-form" @submit.prevent="submit">
         <header class="login-form__head">
           <h2 class="login-form__title">欢迎回来</h2>
           <p class="login-form__subtitle">登录你的账户，继续今天的工作</p>
@@ -64,10 +95,16 @@ const submit = async () => {
 
         <div class="login-form__fields">
           <label class="field">
-            <span class="field__label">工作邮箱</span>
+            <span class="field__label">登录方式</span>
+            <select v-model="method" @change="identifier = ''">
+              <option v-for="(label, key) in labels" :key="key" :value="key">{{ label }}</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field__label">{{ labels[method] }}</span>
             <span class="field__control">
               <AppIcon name="mail" :size="15" />
-              <input v-model="email" type="email" placeholder="name@company.com" autocomplete="email" />
+              <input v-model="identifier" :type="method === 'email' ? 'email' : method === 'phone' ? 'tel' : 'text'" autocomplete="username" required />
             </span>
           </label>
 
@@ -88,37 +125,19 @@ const submit = async () => {
           </label>
         </div>
 
-        <div class="login-form__row">
-          <button class="remember" type="button" @click="remember = !remember">
-            <span class="remember__box" :class="{ 'remember__box--checked': remember }">
-              <AppIcon v-if="remember" name="check" :size="10" :stroke-width="2.6" />
-            </span>
-            记住我
-          </button>
-          <a class="login-form__link" href="#" @click.prevent>忘记密码？</a>
+        <div v-if="canVerify" class="login-form__row">
+          <router-link class="login-form__link" :to="{ name: 'reset-password', query: route.query }">忘记密码？</router-link>
         </div>
 
         <p v-if="error" class="login-form__error">{{ error }}</p>
+        <p v-if="notice" role="status">{{ notice }}</p>
 
         <button class="login-form__submit" type="submit" :disabled="loading">
           {{ loading ? '登录中…' : '登录' }}
         </button>
 
-        <div class="login-form__divider">或使用以下方式登录</div>
-
-        <div class="login-form__third">
-          <button class="third" type="button">
-            <AppIcon name="smartphone" :size="15" />
-            手机号登录
-          </button>
-          <button class="third" type="button">
-            <AppIcon name="message-circle" :size="15" />
-            微信登录
-          </button>
-        </div>
-
-        <p class="login-form__signup">
-          还没有账户？<a class="login-form__signup-link" href="#" @click.prevent>免费注册</a>
+        <p v-if="capabilities.registration && canVerify" class="login-form__signup">
+          还没有账户？<router-link class="login-form__signup-link" :to="{ name: 'register', query: route.query }">注册账号</router-link>
         </p>
       </form>
     </section>

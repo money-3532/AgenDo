@@ -4,16 +4,13 @@ import { useRoute, useRouter } from 'vue-router'
 import { useCalendarStore } from '@/stores/calendar'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useAiStore } from '@/stores/ai'
-import { createEntry, setEntryRelatedRefs, importToCalendar, removeFromCalendar, importToTodos, removeFromTodos } from '@/api'
-import { formatDateCN } from '@/utils/date'
+import { createEntry, logout, setEntryRelatedRefs } from '@/api'
 import AppSidebar from './AppSidebar.vue'
 import WorkspaceTopBar from './WorkspaceTopBar.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import EntryDrawer from '@/components/panel/EntryDrawer.vue'
 import AiTaskDrawer from '@/components/panel/AiTaskDrawer.vue'
 import EntryHoverPreview from '@/components/panel/EntryHoverPreview.vue'
-import TagCreateModal from '@/components/notes/TagCreateModal.vue'
-import ListPickerModal from '@/components/notes/ListPickerModal.vue'
 import TodoPickerModal from '@/components/notes/TodoPickerModal.vue'
 import NotePickerModal from '@/components/notes/NotePickerModal.vue'
 import ImportDateModal from '@/components/ImportDateModal.vue'
@@ -141,6 +138,8 @@ onBeforeUnmount(clearCollapseTimer)
 const navKey = computed(() => {
   if (route.name === 'todos') return 'todos'
   if (route.name === 'notes' || route.name === 'note-detail') return 'notes'
+  if (route.name === 'library' || route.name === 'library-file') return 'library'
+  if (route.name === 'recycle') return 'recycle'
   return 'calendar'
 })
 
@@ -152,6 +151,8 @@ const newEntryLabel = computed(() => {
 })
 
 const page = computed(() => {
+  if (navKey.value === 'library') return { title: '资料库' }
+  if (navKey.value === 'recycle') return { title: '回收箱' }
   if (navKey.value === 'todos') {
     return {
       title: '待办中心',
@@ -163,7 +164,7 @@ const page = computed(() => {
     return {
       title: '备忘笔记',
       hint: '',
-      search: '搜索笔记与标签',
+      search: '搜索日程、待办与备忘',
     }
   }
   return {
@@ -215,12 +216,12 @@ const hoverPreviewData = computed(() => {
 
 const handleNav = (key) => {
   if (key === 'ai') {
-    ai.openTask()
-    return
+    return ai.openTask()
   }
   if (key === 'calendar') router.push('/')
   if (key === 'todos') router.push('/todos')
   if (key === 'notes') router.push('/notes')
+  if (key === 'library' || key === 'recycle') router.push({ name: key })
 }
 
 const handleCreateContext = async (kind) => {
@@ -236,8 +237,7 @@ const handleCreateContext = async (kind) => {
 
 const handleNewEntry = () => {
   if (navKey.value === 'notes') {
-    handleCreateContext('notes')
-    return
+    return handleCreateContext('notes')
   }
   if (navKey.value === 'todos') {
     cal.openDraft({ type: 'todo' })
@@ -256,8 +256,10 @@ const handleSave = async (payload) => {
   await Promise.all([ws.refreshMeta(), ws.loadTodos()])
 }
 
-const handleDelete = async (id) => {
-  await cal.removeEntry(id)
+const refreshTodoState = () => Promise.all([cal.load(), ws.loadTodos(), ws.refreshMeta()])
+
+const handleDelete = async (id, scope, revision) => {
+  await cal.removeEntry(id, scope, revision)
   await Promise.all([ws.refreshMeta(), ws.loadTodos()])
 }
 
@@ -269,8 +271,11 @@ const handlePreviewToggle = async (id) => {
   if (entry && todo) entry.completion_status = todo.completion_status
 }
 
-const handleSelectList = (listId) => {
-  router.push({ path: '/todos', query: { list: listId } })
+const openEntryResult = (id) => {
+  if (id.startsWith('asset:')) return router.push({ name: 'library-file', params: { id: id.slice(6) } })
+  if (!id.startsWith('note:')) return cal.openEntry(id)
+  cal.closeEntry()
+  return router.push(`/notes/${id}`)
 }
 
 const ensureRelatedRefs = () => {
@@ -279,52 +284,51 @@ const ensureRelatedRefs = () => {
   }
 }
 
-/** 统一持久化 refs：同时写 drawerEntry + mock 源 + cal.entries 副本（三者同步） */
-const persistRefs = (newRefs) => {
-  if (!cal.drawerEntry) return
-  cal.drawerEntry.related_refs = newRefs
-  setEntryRelatedRefs(cal.drawerEntry.id, newRefs)
-  // 同步更新 cal.entries 里的对应对象（entriesByDate 是 getter，会自动跟上）
-  const mirror = cal.entries.find((e) => e.id === cal.drawerEntry.id)
-  if (mirror) mirror.related_refs = newRefs
+const persistRefs = async (newRefs) => {
+  const id = cal.drawerEntry?.id
+  if (!id) return
+  const saved = await setEntryRelatedRefs(id, newRefs)
+  if (cal.drawerEntry?.id === id) cal.drawerEntry.related_refs = saved.related_refs
+  const mirror = cal.entries.find((entry) => entry.id === id)
+  if (mirror) mirror.related_refs = saved.related_refs
 }
 
-const handleRelatedConfirm = (ids) => {
+const handleRelatedConfirm = async (ids) => {
   todoPickerVisible.value = false
   ensureRelatedRefs()
   let added = 0
-  const current = cal.drawerEntry.related_refs || []
+  const current = [...(cal.drawerEntry?.related_refs || [])]
   for (const id of ids || []) {
     if (!current.some((r) => r.type === 'todo' && r.id === id)) {
       current.push({ type: 'todo', id })
       added++
     }
   }
-  persistRefs(current)
+  if (added) await persistRefs(current)
   ws.showToast(added ? `已关联 ${added} 条待办` : '未选择待办')
 }
 
-const handleNotePicked = (note) => {
+const handleNotePicked = async (note) => {
   notePickerVisible.value = false
   if (!note) return
   ensureRelatedRefs()
-  const current = cal.drawerEntry.related_refs || []
+  const current = [...(cal.drawerEntry?.related_refs || [])]
   if (!current.some((r) => r.type === 'note' && r.id === note.id)) {
     current.push({ type: 'note', id: note.id })
-    persistRefs(current)
+    await persistRefs(current)
     ws.showToast(`已关联备忘「${note.title}」`)
   }
 }
 
 const handleRemoveRelated = ({ type, id }) => {
   ensureRelatedRefs()
-  const current = (cal.drawerEntry.related_refs || []).filter(
+  const current = (cal.drawerEntry?.related_refs || []).filter(
     (r) => !(r.type === type && r.id === id),
   )
-  persistRefs(current)
+  return persistRefs(current)
 }
 
-/** 笔记 / 待办导入到日程：打开日期选择弹窗 */
+/** 笔记或待办安排到日历：打开日期选择弹窗 */
 const handleImportNote = (entry) => {
   if (!entry) return
   const fresh =
@@ -336,58 +340,20 @@ const handleImportNote = (entry) => {
   importModalVisible.value = true
 }
 
-/** 导入 / 移除后用最新数据刷新弹窗里的条目，保证「已导入到」列表实时更新 */
-const refreshImportEntry = () => {
-  if (!importModalEntry.value) return
-  const id = importModalEntry.value.id
-  const fresh =
-    ws.notes.find((n) => n.id === id) ||
-    ws.todos.find((t) => t.id === id) ||
-    cal.entries.find((e) => e.id === id)
-  if (fresh) importModalEntry.value = fresh
-}
-
-const handleImportConfirm = async (dateKey) => {
-  const entry = importModalEntry.value
-  if (!entry || !dateKey) return
-  await importToCalendar(entry.id, dateKey)
-  await Promise.all([cal.load(), ws.loadNotes(), ws.loadTodos()])
-  refreshImportEntry()
-  ws.showToast(`已导入到日程：${formatDateCN(dateKey)}`)
-}
-
-const handleImportRemove = async (dateKey) => {
-  const entry = importModalEntry.value
-  if (!entry) return
-  await removeFromCalendar(entry.id, dateKey)
-  await Promise.all([cal.load(), ws.loadNotes(), ws.loadTodos()])
-  refreshImportEntry()
-  ws.showToast('已从日程移除')
-}
-
 const closeImportModal = () => {
   importModalVisible.value = false
   importModalEntry.value = null
 }
 
-/** 笔记导入到待办中心：点击切换（已导入则移除），原笔记仍保留在备忘笔记 */
-const handleToggleImportTodos = async (note) => {
-  if (!note) return
-  if (note.imported_to_todos) {
-    await removeFromTodos(note.id)
-    ws.showToast('已从待办中心移除')
-  } else {
-    await importToTodos(note.id)
-    ws.showToast(`已导入到待办中心：${note.title}`)
-  }
-  await ws.loadNotes()
+const handleSignOut = async () => {
+  await logout()
+  ai.$reset()
+  ws.$reset()
+  cal.$reset()
+  await router.replace('/login')
 }
 
-onMounted(() => {
-  ws.bootstrap()
-  cal.loadSummary()
-  ai.bootstrap()
-})
+onMounted(() => Promise.all([ws.bootstrap().then(() => ai.loadHistory()), cal.loadSummary()]))
 </script>
 
 <template>
@@ -406,10 +372,9 @@ onMounted(() => {
       @select="handleNav"
       @open-ai="ai.openTask"
       @select-note="(id) => router.push(`/notes/${id}`)"
-      @select-list="handleSelectList"
-      @create-context="handleCreateContext"
       @import-note="handleImportNote"
-      @import-note-todos="handleToggleImportTodos"
+      @sign-out="handleSignOut"
+      @account-settings="router.push({ name: 'account-settings' })"
     />
 
     <div class="workspace">
@@ -431,6 +396,7 @@ onMounted(() => {
         :title="page.title"
         :hint="page.hint"
         :search="page.search"
+        @open-entry="openEntryResult"
       />
 
       <main class="workspace__main">
@@ -442,18 +408,21 @@ onMounted(() => {
       :entry="cal.drawerEntry"
       :loading="cal.drawerLoading"
       @close="cal.closeEntry"
-      @save="handleSave"
-      @delete="handleDelete"
+      :save-entry="handleSave"
+      :delete-entry="handleDelete"
+      @state-changed="refreshTodoState"
       @pick-related="todoPickerVisible = true"
       @pick-note="notePickerVisible = true"
       @remove-related="handleRemoveRelated"
+      @open-related="openEntryResult"
     />
 
     <AiTaskDrawer
       :task-data="ai.task"
       :loading="ai.taskLoading"
       @close="ai.closeTask"
-      @cancel="ai.closeTask"
+      @cancel="ai.stopPlan"
+      @open-entry="id => { ai.closeTask(); openEntryResult(id) }"
       @confirm="ai.confirmPlan"
     />
 
@@ -465,16 +434,7 @@ onMounted(() => {
       @toggle="handlePreviewToggle"
     />
 
-    <TagCreateModal v-if="ws.tagModalVisible" @close="ws.closeTagModal" @create="ws.createTag" />
 
-    <ListPickerModal
-      v-if="ws.listPicker.visible"
-      :picker="ws.listPicker"
-      :lists="ws.todoLists"
-      :counts="ws.pendingCountByList"
-      @close="ws.closeListPicker"
-      @confirm="ws.confirmImport"
-    />
 
     <TodoPickerModal
       :visible="todoPickerVisible"
@@ -495,8 +455,7 @@ onMounted(() => {
       :visible="importModalVisible"
       :entry="importModalEntry"
       @close="closeImportModal"
-      @import="handleImportConfirm"
-      @remove="handleImportRemove"
+      @saved="cal.load"
     />
 
     <AiPendingCard />

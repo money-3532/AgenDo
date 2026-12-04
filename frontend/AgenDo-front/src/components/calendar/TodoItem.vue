@@ -13,7 +13,7 @@ defineEmits(['select', 'hover', 'leave', 'toggle'])
     :class="{ 'todo-chip--done': entry.completion_status === 'completed' }"
     role="button"
     tabindex="0"
-    :title="entry.title"
+    :title="[entry.title, { COMPLETED: '已完成', CANCELED: '已取消', OVERDUE: '已逾期' }[entry.detail?.display_status]].filter(Boolean).join(' · ')"
     @click="$emit('select', entry.id)"
     @keydown.enter.prevent="$emit('select', entry.id)"
     @keydown.space.prevent="$emit('select', entry.id)"
@@ -23,7 +23,7 @@ defineEmits(['select', 'hover', 'leave', 'toggle'])
     <button
       class="todo-chip__checkbox"
       type="button"
-      :aria-label="entry.completion_status === 'completed' ? `标记「${entry.title}」为未完成` : `标记「${entry.title}」为已完成`"
+      :aria-label="entry.completion_status === 'pending' ? `标记「${entry.title}」为已完成` : `重开「${entry.title}」`"
       @click.stop="$emit('toggle', entry.id)"
     >
       <AppIcon v-if="entry.completion_status === 'completed'" name="check" :size="9" :stroke-width="2.6" />
