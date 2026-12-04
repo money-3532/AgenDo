@@ -76,6 +76,7 @@ export class ApiError extends Error {
 let csrfToken = null
 let csrfPending = null
 let unauthorizedHandler = null
+let errorHandler = null
 
 export const getCsrfToken = () => csrfToken
 
@@ -86,6 +87,11 @@ export const setCsrfToken = (token) => {
 /** 注册会话失效回调（路由层接入后跳转登录） */
 export const onUnauthorized = (handler) => {
   unauthorizedHandler = handler || null
+}
+
+/** 注册统一错误回调：写请求失败（409 / 422 / 网络）时给用户提示 */
+export const onApiError = (handler) => {
+  errorHandler = handler || null
 }
 
 /** UUID v4：优先原生实现，非安全上下文降级 */
@@ -176,7 +182,9 @@ export const request = async (method, path, options = {}) => {
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch {
-    throw new ApiError({ code: 'NETWORK_ERROR' })
+    const error = new ApiError({ code: 'NETWORK_ERROR' })
+    errorHandler?.(error)
+    throw error
   }
 
   const payload = await readBody(response)
@@ -194,7 +202,11 @@ export const request = async (method, path, options = {}) => {
     return request(method, path, { ...options, retryOnCsrf: false })
   }
 
-  if (!response.ok) throw toApiError(response.status, payload)
+  if (!response.ok) {
+    const error = toApiError(response.status, payload)
+    errorHandler?.(error)
+    throw error
+  }
   return payload
 }
 

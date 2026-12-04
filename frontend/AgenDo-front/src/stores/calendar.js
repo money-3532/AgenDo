@@ -6,7 +6,6 @@ import {
   getSidebarSummary,
   createEntry,
   updateEntry,
-  updateEntryTags,
   deleteEntry,
 } from '@/api'
 import {
@@ -183,51 +182,10 @@ export const useCalendarStore = defineStore('calendar', {
         this.entries = data.entries
         this.overview = data.overview
         this.navCounts = data.nav_counts
-        this.details = this.buildDetails(data)
+        this.details = data.details || {}
       } finally {
         this.loading = false
       }
-    },
-
-    buildDetails(data) {
-      const details = {}
-      const events = new Map(data.calendar_event_details.map((item) => [item.entry_id, item]))
-      const todos = new Map(data.todo_details.map((item) => [item.entry_id, item]))
-      const notes = new Map(data.note_details.map((item) => [item.entry_id, item]))
-      const tagsByEntry = data.entry_tags.reduce((acc, relation) => {
-        const tag = data.tags.find((item) => item.id === relation.tag_id)
-        if (!tag) return acc
-        if (!acc[relation.entry_id]) acc[relation.entry_id] = []
-        acc[relation.entry_id].push(tag)
-        return acc
-      }, {})
-
-      for (const entry of data.entries) {
-        if (entry.type === 'event') {
-          const detail = events.get(entry.id)
-          details[entry.id] = {
-            ...detail,
-            dateKey: detail?.start_at?.slice(0, 10) || '',
-            sortKey: detail?.start_at || '',
-          }
-        } else if (entry.type === 'todo') {
-          const detail = todos.get(entry.id)
-          details[entry.id] = {
-            ...detail,
-            dateKey: detail?.due_at?.slice(0, 10) || '',
-            sortKey: detail?.due_at || '',
-          }
-        } else {
-          const detail = notes.get(entry.id)
-          details[entry.id] = {
-            ...detail,
-            dateKey: entry.created_at.slice(0, 10),
-            sortKey: entry.created_at,
-          }
-        }
-        details[entry.id].tags = tagsByEntry[entry.id] || []
-      }
-      return details
     },
 
     async loadSummary() {
@@ -275,7 +233,6 @@ export const useCalendarStore = defineStore('calendar', {
         title: '',
         description: '',
         completion_status: type === 'todo' ? 'pending' : null,
-        tags: [],
         linked_notes: [],
         detail:
           type === 'todo'
@@ -294,36 +251,46 @@ export const useCalendarStore = defineStore('calendar', {
       this.drawerLoading = true
       this.hoverPreview.visible = false
       try {
-        this.drawerEntry = await getEntry(entryId)
+        const known = this.entries.find((item) => item.id === entryId)
+        this.drawerEntry = await getEntry(entryId, known?.type)
       } finally {
         this.drawerLoading = false
       }
     },
 
-    /** 保存抽屉里的条文条目：draft 走新建，其余走更新（只写本地 mock） */
+    /** 保存抽屉里的条目：draft 走新建，其余走更新（带 revision 与完整 patch） */
     async saveEntry(payload) {
       const entry = this.drawerEntry
       if (!entry) return
       const title = (payload?.title || entry.title || '').trim() || '未命名条目'
       const description = payload?.description ?? entry.description ?? ''
       if (entry.id === 'draft') {
-        const created = await createEntry({ type: entry.type, title, description, detail: entry.detail || {} })
-        if (payload?.tags?.length) await updateEntryTags(created.id, payload.tags.map((tag) => tag.id))
-      } else {
-        await updateEntry(entry.id, {
+        await createEntry({
+          type: entry.type,
           title,
           description,
+          detail: entry.detail || {},
+          related_refs: entry.related_refs || [],
+        })
+      } else {
+        await updateEntry(entry.id, {
+          type: entry.type,
+          revision: entry.version,
+          title,
+          description,
+          detail: entry.detail || {},
+          related_refs: entry.related_refs || [],
           completion_status: payload?.completionStatus,
           priority: payload?.priority,
         })
-        if (payload?.tags) await updateEntryTags(entry.id, payload.tags.map((tag) => tag.id))
       }
       this.closeEntry()
       await this.load()
     },
 
     async removeEntry(id) {
-      await deleteEntry(id)
+      // 草稿还没落库，直接关闭即可
+      if (id !== 'draft') await deleteEntry(id, this.drawerEntry?.type)
       this.closeEntry()
       await this.load()
     },

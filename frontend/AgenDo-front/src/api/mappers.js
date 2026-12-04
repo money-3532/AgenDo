@@ -102,7 +102,7 @@ export const todoToView = (dto = {}, { now = new Date().toISOString() } = {}) =>
 
 /* ------------------------------- 日程 ------------------------------- */
 
-const recurrenceFromRule = (rule) => {
+export const recurrenceFromRule = (rule) => {
   if (!rule) return null
   const text = String(rule).toUpperCase()
   if (text.includes('FREQ=DAILY')) return { type: 'DAILY' }

@@ -1,8 +1,7 @@
 /**
  * 本地静态数据（模拟服务端返回）。
  * 字段命名对齐《数据库设计与接口文档》：entries / calendar_event_details /
- * todo_details / note_details / tags / entry_tags / ai_tasks / ai_task_steps /
- * ai_task_changes。
+ * todo_details / note_details / ai_tasks / ai_task_steps / ai_task_changes。
  * 后续接入真实接口时，只需替换 src/api/index.js 中的取数实现。
  */
 
@@ -14,23 +13,8 @@ export const currentUser = {
   email: 'lin.yue@company.com',
 }
 
-const tagSeed = [
-  { id: 'tag-work', name: '工作', color: '#4B719C' },
-  { id: 'tag-personal', name: '个人', color: '#5F8774' },
-  { id: 'tag-idea', name: '灵感', color: '#84729E' },
-]
-
-export const tags = tagSeed.map((tag) => ({
-  id: tag.id,
-  user_id: currentUser.id,
-  name: tag.name,
-  color: tag.color,
-  created_at: '2026-05-01T09:00:00+08:00',
-}))
-
-/** 简易种子构造：按日生成条目，附带详情与标签关系 */
+/** 简易种子构造：按日生成条目，附带详情 */
 const seed = []
-const entryTags = []
 
 const pad = (value) => String(value).padStart(2, '0')
 const today = new Date()
@@ -44,16 +28,7 @@ const dateForDay = (day) => {
 /** 待办优先级：与待办中心筛选选项对齐（紧急 / 重要 / 常规 / 可延后），按种子序循环分布 */
 const PRIORITY_CYCLE = ['important', 'normal', 'urgent', 'normal', 'later', 'normal', 'important']
 
-/** 设计稿只保留 工作 / 个人 / 灵感 三个标签 */
-const TAG_ALIAS = {
-  'tag-design': 'tag-idea',
-  'tag-research': 'tag-work',
-  'tag-collab': 'tag-work',
-  'tag-priority': 'tag-work',
-  'tag-schedule': 'tag-work',
-}
-
-const pushEntry = ({ day, type, title, description = '', completed, start, end, due, content, tags: tagIds }) => {
+const pushEntry = ({ day, type, title, description = '', completed, start, end, due, content }) => {
   const id = `entry-${seed.length + 1}`
   const date = dateForDay(day)
   seed.push({
@@ -101,66 +76,57 @@ const pushEntry = ({ day, type, title, description = '', completed, start, end, 
           }
         : null,
   })
-
-  for (const tag_id of tagIds) {
-    entryTags.push({
-      entry_id: id,
-      tag_id: TAG_ALIAS[tag_id] || tag_id,
-      created_at: `${date}T08:00:00+08:00`,
-    })
-  }
 }
 
 /* 6 月：日程 */
-pushEntry({ day: 1, type: 'event', title: '月度计划会', description: '确认六月目标与关键里程碑', start: '09:30', end: '10:30', tags: ['tag-work', 'tag-collab'] })
-pushEntry({ day: 2, type: 'todo', title: '梳理六月项目目标', description: '把季度目标拆到每周行动项', completed: true, due: '18:00', tags: ['tag-work'] })
-pushEntry({ day: 3, type: 'event', title: '用户访谈', description: '访谈 3 位活跃用户，验证新版工作台流程', start: '10:00', end: '11:00', tags: ['tag-work', 'tag-research'] })
-pushEntry({ day: 4, type: 'note', title: '访谈要点', description: '记录访谈中的高频诉求', content: '用户更关注快速录入与跨端同步；希望在日历上直接看到待办完成情况。', tags: ['tag-idea'] })
-pushEntry({ day: 5, type: 'event', title: '设计走查', description: '走查月历视图与条目编辑交互', start: '15:00', end: '16:00', tags: ['tag-work', 'tag-design'] })
+pushEntry({ day: 1, type: 'event', title: '月度计划会', description: '确认六月目标与关键里程碑', start: '09:30', end: '10:30' })
+pushEntry({ day: 2, type: 'todo', title: '梳理六月项目目标', description: '把季度目标拆到每周行动项', completed: true, due: '18:00' })
+pushEntry({ day: 3, type: 'event', title: '用户访谈', description: '访谈 3 位活跃用户，验证新版工作台流程', start: '10:00', end: '11:00' })
+pushEntry({ day: 4, type: 'note', title: '访谈要点', description: '记录访谈中的高频诉求', content: '用户更关注快速录入与跨端同步；希望在日历上直接看到待办完成情况。' })
+pushEntry({ day: 5, type: 'event', title: '设计走查', description: '走查月历视图与条目编辑交互', start: '15:00', end: '16:00' })
 
-pushEntry({ day: 8, type: 'event', title: '项目周会', description: '同步本周进度与风险', start: '09:30', end: '10:30', tags: ['tag-work', 'tag-collab'] })
-pushEntry({ day: 9, type: 'todo', title: '提交交互方案', description: '输出可评审的交互流程与状态说明', completed: true, due: '17:00', tags: ['tag-work', 'tag-design'] })
-pushEntry({ day: 10, type: 'event', title: '需求对齐会', description: '对齐 AI 任务确认与撤销规则', start: '14:00', end: '15:00', tags: ['tag-work', 'tag-collab'] })
-pushEntry({ day: 11, type: 'note', title: '竞品分析思路', description: '从日程、待办、备忘三条线拆解', content: '重点看信息密度、录入效率与 AI 辅助的边界；避免把确认步骤做成负担。', tags: ['tag-idea'] })
-pushEntry({ day: 12, type: 'event', title: '阶段复盘', description: '复盘六月前两周节奏与交付质量', start: '16:00', end: '17:00', tags: ['tag-work', 'tag-collab'] })
+pushEntry({ day: 8, type: 'event', title: '项目周会', description: '同步本周进度与风险', start: '09:30', end: '10:30' })
+pushEntry({ day: 9, type: 'todo', title: '提交交互方案', description: '输出可评审的交互流程与状态说明', completed: true, due: '17:00' })
+pushEntry({ day: 10, type: 'event', title: '需求对齐会', description: '对齐 AI 任务确认与撤销规则', start: '14:00', end: '15:00' })
+pushEntry({ day: 11, type: 'note', title: '竞品分析思路', description: '从日程、待办、备忘三条线拆解', content: '重点看信息密度、录入效率与 AI 辅助的边界；避免把确认步骤做成负担。' })
+pushEntry({ day: 12, type: 'event', title: '阶段复盘', description: '复盘六月前两周节奏与交付质量', start: '16:00', end: '17:00' })
 
-pushEntry({ day: 15, type: 'event', title: '项目周会', description: '确认本周重点与协作分工', start: '09:30', end: '10:30', tags: ['tag-work', 'tag-collab'] })
-pushEntry({ day: 15, type: 'todo', title: '梳理本周重点', description: '明确本周必须完成的三件事', completed: true, due: '18:00', tags: ['tag-work'] })
-pushEntry({ day: 16, type: 'event', title: '用户访谈', description: '针对待办流程做二次访谈', start: '10:00', end: '11:00', tags: ['tag-work', 'tag-research'] })
-pushEntry({ day: 16, type: 'note', title: '访谈记录', description: '整理访谈原话与观察', content: '多数用户希望待办可以直接拖进日历；对自动生成摘要的接受度较高。', tags: ['tag-idea'] })
-pushEntry({ day: 17, type: 'event', title: '设计走查', description: '走查抽屉与悬浮预览细节', start: '15:00', end: '16:00', tags: ['tag-work', 'tag-design'] })
-pushEntry({ day: 17, type: 'todo', title: '归档走查意见', description: '把走查问题归并到设计待办', completed: true, due: '18:00', tags: ['tag-work'] })
-pushEntry({ day: 17, type: 'note', title: '走查问题清单', description: '按优先级记录待修问题', content: '1. 日期胶囊状态不够明确；2. 抽屉时间字段对齐；3. 悬浮预览层级需确认。', tags: ['tag-idea'] })
-pushEntry({ day: 18, type: 'event', title: '产品方案评审', description: '对齐工作台新版方案，确认核心流程与交互细节', start: '14:00', end: '15:00', tags: ['tag-work', 'tag-design', 'tag-priority'] })
-pushEntry({ day: 18, type: 'todo', title: '整理用户访谈记录', description: '提炼高频问题，补充到评审材料中', due: '18:00', tags: ['tag-work', 'tag-research'] })
-pushEntry({ day: 18, type: 'note', title: '评审前确认数据口径', description: '统一日程、待办与备忘的统计方式', content: '统计口径按自然月；已完成待办以 completed_at 落在区间内为准。', tags: ['tag-idea'] })
-pushEntry({ day: 19, type: 'event', title: '需求沟通', description: '确认下一阶段需求范围', start: '14:00', end: '14:30', tags: ['tag-work', 'tag-collab'] })
-pushEntry({ day: 19, type: 'event', title: '项目周复盘', description: '复盘本周交付与阻塞项', start: '16:00', end: '17:00', tags: ['tag-work', 'tag-collab'] })
-pushEntry({ day: 19, type: 'todo', title: '提交设计交付物', description: '整理组件与页面标注', due: '20:00', tags: ['tag-work', 'tag-design'] })
+pushEntry({ day: 15, type: 'event', title: '项目周会', description: '确认本周重点与协作分工', start: '09:30', end: '10:30' })
+pushEntry({ day: 15, type: 'todo', title: '梳理本周重点', description: '明确本周必须完成的三件事', completed: true, due: '18:00' })
+pushEntry({ day: 16, type: 'event', title: '用户访谈', description: '针对待办流程做二次访谈', start: '10:00', end: '11:00' })
+pushEntry({ day: 16, type: 'note', title: '访谈记录', description: '整理访谈原话与观察', content: '多数用户希望待办可以直接拖进日历；对自动生成摘要的接受度较高。' })
+pushEntry({ day: 17, type: 'event', title: '设计走查', description: '走查抽屉与悬浮预览细节', start: '15:00', end: '16:00' })
+pushEntry({ day: 17, type: 'todo', title: '归档走查意见', description: '把走查问题归并到设计待办', completed: true, due: '18:00' })
+pushEntry({ day: 17, type: 'note', title: '走查问题清单', description: '按优先级记录待修问题', content: '1. 日期胶囊状态不够明确；2. 抽屉时间字段对齐；3. 悬浮预览层级需确认。' })
+pushEntry({ day: 18, type: 'event', title: '产品方案评审', description: '对齐工作台新版方案，确认核心流程与交互细节', start: '14:00', end: '15:00' })
+pushEntry({ day: 18, type: 'todo', title: '整理用户访谈记录', description: '提炼高频问题，补充到评审材料中', due: '18:00' })
+pushEntry({ day: 18, type: 'note', title: '评审前确认数据口径', description: '统一日程、待办与备忘的统计方式', content: '统计口径按自然月；已完成待办以 completed_at 落在区间内为准。' })
+pushEntry({ day: 19, type: 'event', title: '需求沟通', description: '确认下一阶段需求范围', start: '14:00', end: '14:30' })
+pushEntry({ day: 19, type: 'event', title: '项目周复盘', description: '复盘本周交付与阻塞项', start: '16:00', end: '17:00' })
+pushEntry({ day: 19, type: 'todo', title: '提交设计交付物', description: '整理组件与页面标注', due: '20:00' })
 
-pushEntry({ day: 22, type: 'event', title: '项目周会', description: '同步排期与依赖', start: '09:30', end: '10:30', tags: ['tag-work'] })
-pushEntry({ day: 23, type: 'todo', title: '完成可用性测试', description: '邀请 5 位用户完成关键任务', due: '18:00', tags: ['tag-work', 'tag-research'] })
-pushEntry({ day: 24, type: 'event', title: '研发排期会', description: '确认开发排期与联调节点', start: '14:00', end: '15:00', tags: ['tag-work', 'tag-collab'] })
-pushEntry({ day: 25, type: 'note', title: '新功能灵感', description: '记录 AI 工作台的下一步想法', content: '支持把会议纪要一键拆成待办，并保留来源链接。', tags: ['tag-idea'] })
-pushEntry({ day: 26, type: 'event', title: '设计分享', description: '分享本月设计沉淀', start: '15:00', end: '16:00', tags: ['tag-work', 'tag-design'] })
-pushEntry({ day: 29, type: 'event', title: '月度复盘', description: '复盘六月目标完成情况', start: '10:00', end: '11:00', tags: ['tag-work'] })
-pushEntry({ day: 30, type: 'todo', title: '整理月度总结', description: '输出六月总结与七月计划', due: '18:00', tags: ['tag-personal'] })
-pushEntry({ day: 30, type: 'note', title: '七月规划草稿', description: '先列出七月关键目标', content: '七月聚焦清单视图、AI 计划编辑与撤销回滚的完整体验。', tags: ['tag-personal', 'tag-idea'] })
+pushEntry({ day: 22, type: 'event', title: '项目周会', description: '同步排期与依赖', start: '09:30', end: '10:30' })
+pushEntry({ day: 23, type: 'todo', title: '完成可用性测试', description: '邀请 5 位用户完成关键任务', due: '18:00' })
+pushEntry({ day: 24, type: 'event', title: '研发排期会', description: '确认开发排期与联调节点', start: '14:00', end: '15:00' })
+pushEntry({ day: 25, type: 'note', title: '新功能灵感', description: '记录 AI 工作台的下一步想法', content: '支持把会议纪要一键拆成待办，并保留来源链接。' })
+pushEntry({ day: 26, type: 'event', title: '设计分享', description: '分享本月设计沉淀', start: '15:00', end: '16:00' })
+pushEntry({ day: 29, type: 'event', title: '月度复盘', description: '复盘六月目标完成情况', start: '10:00', end: '11:00' })
+pushEntry({ day: 30, type: 'todo', title: '整理月度总结', description: '输出六月总结与七月计划', due: '18:00' })
+pushEntry({ day: 30, type: 'note', title: '七月规划草稿', description: '先列出七月关键目标', content: '七月聚焦清单视图、AI 计划编辑与撤销回滚的完整体验。' })
 
 /* 追加数据（追加在末尾，保持上面既有 entry-1 ~ entry-31 编号不变） */
-pushEntry({ day: 18, type: 'todo', title: '确认下周评审会议室', description: '锁定 2 号会议室并同步参会人', due: '16:00', tags: ['tag-work', 'tag-collab'] })
-pushEntry({ day: 18, type: 'todo', title: '补充竞品截图到方案', description: '补齐三个竞品的月历视图截图', due: '19:00', tags: ['tag-design'] })
-pushEntry({ day: 19, type: 'todo', title: '给用户发送访谈感谢邮件', description: '附上访谈纪要链接', due: '11:00', tags: ['tag-research'] })
-pushEntry({ day: 20, type: 'todo', title: '整理本周风险清单', description: '标注阻塞项与责任人', due: '17:00', tags: ['tag-work'] })
-pushEntry({ day: 21, type: 'todo', title: '更新团队周报', description: '汇总本周交付与下周计划', due: '18:00', tags: ['tag-work'] })
-pushEntry({ day: 21, type: 'todo', title: '预约下月用户回访', description: '挑选 3 位活跃用户', due: '12:00', tags: ['tag-research'] })
-pushEntry({ day: 28, type: 'note', title: '设计分享提纲：信息密度、录入效率与 AI 辅助边界的三点思考', description: '准备月末设计分享的框架', content: '从信息密度、录入效率与 AI 边界三个角度分享本月设计沉淀。', tags: ['tag-design', 'tag-idea'] })
+pushEntry({ day: 18, type: 'todo', title: '确认下周评审会议室', description: '锁定 2 号会议室并同步参会人', due: '16:00' })
+pushEntry({ day: 18, type: 'todo', title: '补充竞品截图到方案', description: '补齐三个竞品的月历视图截图', due: '19:00' })
+pushEntry({ day: 19, type: 'todo', title: '给用户发送访谈感谢邮件', description: '附上访谈纪要链接', due: '11:00' })
+pushEntry({ day: 20, type: 'todo', title: '整理本周风险清单', description: '标注阻塞项与责任人', due: '17:00' })
+pushEntry({ day: 21, type: 'todo', title: '更新团队周报', description: '汇总本周交付与下周计划', due: '18:00' })
+pushEntry({ day: 21, type: 'todo', title: '预约下月用户回访', description: '挑选 3 位活跃用户', due: '12:00' })
+pushEntry({ day: 28, type: 'note', title: '设计分享提纲：信息密度、录入效率与 AI 辅助边界的三点思考', description: '准备月末设计分享的框架', content: '从信息密度、录入效率与 AI 边界三个角度分享本月设计沉淀。' })
 
 export const entries = seed.map((item) => item.entry)
 export const calendar_event_details = seed.filter((item) => item.calendar_event_details).map((item) => item.calendar_event_details)
 export const todo_details = seed.filter((item) => item.todo_details).map((item) => item.todo_details)
 export const note_details = seed.filter((item) => item.note_details).map((item) => item.note_details)
-export { entryTags }
 
 /** 概览：由同一份条目数据按区间实时统计，避免各处硬编码 */
 const entryDateOf = (item) => {

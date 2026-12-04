@@ -25,7 +25,6 @@ export const useWorkspaceStore = defineStore('workspace', {
     todos: [],
     todoDetails: {},
     todoLinks: [],
-    todoTags: {},
     notes: [],
     noteBlocks: [],
     listPicker: { visible: false, noteId: null, noteTitle: '', tasks: [], defaultListId: 'list-work' },
@@ -101,14 +100,6 @@ export const useWorkspaceStore = defineStore('workspace', {
         this.todoLists = [...data.todo_lists].sort((a, b) => a.sort_order - b.sort_order)
         this.todoLinks = data.todo_list_items
         this.todoDetails = Object.fromEntries(data.todo_details.map((detail) => [detail.entry_id, detail]))
-        const tagsByEntry = {}
-        for (const relation of data.entry_tags) {
-          const tag = data.tags.find((item) => item.id === relation.tag_id)
-          if (!tag) continue
-          if (!tagsByEntry[relation.entry_id]) tagsByEntry[relation.entry_id] = []
-          tagsByEntry[relation.entry_id].push(tag)
-        }
-        this.todoTags = tagsByEntry
       } finally {
         this.loading = false
       }
@@ -125,7 +116,11 @@ export const useWorkspaceStore = defineStore('workspace', {
       if (!entry) return
       const next = entry.completion_status !== 'completed'
       entry.completion_status = next ? 'completed' : 'pending'
-      await apiToggleTodo(entryId, next)
+      const result = await apiToggleTodo(entryId, next, entry.version)
+      if (result?.entry) {
+        entry.completion_status = result.entry.completion_status
+        if (result.entry.version !== undefined) entry.version = result.entry.version
+      }
       await this.refreshMeta()
     },
 
