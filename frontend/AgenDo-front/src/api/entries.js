@@ -170,7 +170,8 @@ export function checkEventConflicts(id, detail) {
 }
 
 export async function getTodos({ list_id, include_completed = true } = {}) {
-  const resources = await readPages('/todos')
+  // 后端默认不返回已完成待办，必须显式声明，否则完成项会从统计和列表中消失
+  const resources = await readPages('/todos', { includeCompleted: true })
   const entries = resources.map((resource) => displayEntry('todo', resource)).filter((entry) =>
     (!list_id || list_id === DEFAULT_LIST.id) && (include_completed || entry.completion_status !== 'completed'),
   )

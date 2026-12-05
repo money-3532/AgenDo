@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { createEntry, getCalendar, searchEntries, toggleTodo } from '@/api'
+import { createEntry, getCalendar, getTodos, searchEntries, toggleTodo } from '@/api'
 import { checkEventConflicts, changeTodoState, deleteEntry, updateEntry } from '@/api/entries'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -23,6 +23,19 @@ it('创建待办并用最新修订完成它', async () => {
   expect(JSON.parse(createCall.options.body).deadline).toEqual(todo.deadline)
   expect(stateCall.options.headers.get('X-CSRF-Token')).toBe('csrf')
   expect(JSON.parse(stateCall.options.body)).toEqual({ revision: '4', action: 'COMPLETE' })
+})
+
+it('待办列表显式声明包含已完成项', async () => {
+  let todoUrl
+  vi.stubGlobal('fetch', vi.fn(async (url) => {
+    if (url.includes('/todos')) {
+      todoUrl = url
+      return Response.json({ items: [] })
+    }
+    return Response.json({ csrfToken: 'csrf' })
+  }))
+  await getTodos()
+  expect(new URL(todoUrl, 'https://example.test').searchParams.get('includeCompleted')).toBe('true')
 })
 
 it('日历按左闭右开查询，并叠加待办截止日', async () => {
