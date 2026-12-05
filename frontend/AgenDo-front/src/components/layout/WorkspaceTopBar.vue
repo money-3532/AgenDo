@@ -146,11 +146,6 @@ const openResult = async (item) => {
     </div>
 
     <div class="topbar__tools">
-      <label class="topbar__search">
-        <AppIcon name="search" :size="15" />
-        <input v-model="keyword" type="search" :placeholder="search" maxlength="200" @keydown.enter.prevent="submitSearch" />
-      </label>
-      <span class="topbar__divider" aria-hidden="true"></span>
       <button class="topbar__icon" type="button" aria-label="通知" @click="openNotifications">
         <AppIcon name="bell" :size="18" />
       </button>
@@ -242,34 +237,6 @@ const openResult = async (item) => {
   align-items: center;
   flex-shrink: 0;
   gap: var(--space-16);
-}
-
-.topbar__search {
-  display: flex;
-  align-items: center;
-  gap: var(--space-7);
-  width: 282px;
-  height: 34px;
-  padding: 0 var(--space-10);
-  border-radius: var(--radius-8);
-  background: var(--color-bg-page);
-  color: var(--color-text-secondary);
-}
-
-.topbar__search input {
-  width: 100%;
-  font-size: var(--font-size-11);
-  color: var(--color-text-primary);
-}
-
-.topbar__search input::placeholder {
-  color: var(--color-text-secondary);
-}
-
-.topbar__divider {
-  width: 1px;
-  height: 20px;
-  background: var(--color-border);
 }
 
 .topbar__icon {

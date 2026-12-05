@@ -3,15 +3,14 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 
 defineProps({
   collapsed: { type: Boolean, default: false },
-  counts: { type: Object, default: () => ({ calendar: 0, todos: 0, notes: 0 }) },
   activeKey: { type: String, default: 'calendar' },
 })
 defineEmits(['select'])
 
 const items = [
-  { key: 'calendar', icon: 'calendar-days', label: '我的日程', countKey: 'calendar' },
-  { key: 'todos', icon: 'square-check', label: '待办中心', countKey: 'todos' },
-  { key: 'notes', icon: 'notebook-pen', label: '备忘笔记', countKey: 'notes' },
+  { key: 'calendar', icon: 'calendar-days', label: '我的日程' },
+  { key: 'todos', icon: 'square-check', label: '待办中心' },
+  { key: 'notes', icon: 'notebook-pen', label: '备忘笔记' },
   { key: 'library', icon: 'file-text', label: '资料库' },
   { key: 'recycle', icon: 'trash', label: '回收箱' },
 ]
@@ -36,7 +35,6 @@ const items = [
         >
           <AppIcon :name="item.icon" :size="18" />
           <span class="nav-item__name">{{ item.label }}</span>
-          <span v-if="item.countKey" class="nav-item__count">{{ counts[item.countKey] }}</span>
         </button>
       </li>
     </ul>
@@ -125,11 +123,6 @@ const items = [
   line-height: var(--line-height-base);
   color: var(--color-text-primary);
   text-align: left;
-}
-
-.nav-item__count {
-  font-size: var(--font-size-11);
-  color: var(--color-text-secondary);
 }
 
 .nav-item:hover {

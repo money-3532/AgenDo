@@ -5,6 +5,7 @@ import { formatTimeRange } from '@/utils/date'
 defineProps({
   briefing: { type: Object, default: null },
 })
+defineEmits(['toggle-todo'])
 </script>
 
 <template>
@@ -43,9 +44,15 @@ defineProps({
           class="briefing__todo"
           :class="{ 'briefing__todo--done': todo.completed }"
         >
-          <span class="briefing__checkbox">
+          <button
+            type="button"
+            class="briefing__checkbox"
+            :aria-pressed="todo.completed"
+            :aria-label="`${todo.completed ? '标记为未完成' : '标记为已完成'}：${todo.title}`"
+            @click="$emit('toggle-todo', todo.id)"
+          >
             <AppIcon v-if="todo.completed" name="check" :size="11" />
-          </span>
+          </button>
           <span class="briefing__todo-name">{{ todo.title }}</span>
         </li>
       </ul>
@@ -155,10 +162,22 @@ defineProps({
   justify-content: center;
   width: 15px;
   height: 15px;
+  padding: 0;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-4);
   background: var(--color-bg-card);
   color: var(--color-text-inverse);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.briefing__checkbox:hover {
+  border-color: var(--color-brand);
+}
+
+.briefing__checkbox:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 1px;
 }
 
 .briefing__todo--done .briefing__checkbox {

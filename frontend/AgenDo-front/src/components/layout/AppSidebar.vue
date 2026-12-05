@@ -6,12 +6,12 @@ import SidebarContextList from './SidebarContextList.vue'
 import TodayBriefing from './TodayBriefing.vue'
 import ThemeSwitch from './ThemeSwitch.vue'
 import UserAccount from './UserAccount.vue'
+import { theme, setTheme } from '@/utils/theme'
 
 defineProps({
   collapsed: { type: Boolean, default: false },
   user: { type: Object, default: null },
   briefing: { type: Object, default: null },
-  counts: { type: Object, default: () => ({ calendar: 0, todos: 0, notes: 0 }) },
   activeKey: { type: String, default: 'calendar' },
   context: { type: Object, default: null },
   newLabel: { type: String, default: '新建条目' },
@@ -23,6 +23,7 @@ defineEmits([
   'open-ai',
   'select-note',
   'import-note',
+  'toggle-todo',
   'sign-out',
   'account-settings',
 ])
@@ -47,27 +48,32 @@ defineEmits([
       <button class="collapsed-action" type="button" aria-label="AI 快速指令" @click="$emit('open-ai')">
         <AppIcon name="wand" :size="17" />
       </button>
-      <SidebarNav collapsed :counts="counts" :active-key="activeKey" @select="$emit('select', $event)" />
+      <SidebarNav collapsed :active-key="activeKey" @select="$emit('select', $event)" />
       <span class="sidebar__divider" aria-hidden="true"></span>
       <span class="sidebar__spacer" aria-hidden="true"></span>
       <button class="collapsed-action" type="button" aria-label="展开侧栏" @click="$emit('toggle')">
         <AppIcon name="panel-left-open" :size="18" />
       </button>
-      <button class="collapsed-action" type="button" aria-label="切换主题">
-        <AppIcon name="sun" :size="18" />
+      <button
+        class="collapsed-action"
+        type="button"
+        :aria-label="theme === 'dark' ? '切换为浅色' : '切换为深色'"
+        @click="setTheme(theme === 'dark' ? 'light' : 'dark')"
+      >
+        <AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" :size="18" />
       </button>
       <UserAccount :user="user" class="sidebar__account" @sign-out="$emit('sign-out')" @switch-account="$emit('sign-out')" @account-settings="$emit('account-settings')" />
     </template>
 
     <template v-else>
-      <SidebarNav :counts="counts" :active-key="activeKey" @select="$emit('select', $event)" />
+      <SidebarNav :active-key="activeKey" @select="$emit('select', $event)" />
       <SidebarContextList
         v-if="context"
         :context="context"
         @select-note="$emit('select-note', $event)"
         @import-note="$emit('import-note', $event)"
       />
-      <TodayBriefing v-if="!context" :briefing="briefing" />
+      <TodayBriefing v-if="!context" :briefing="briefing" @toggle-todo="$emit('toggle-todo', $event)" />
       <span class="sidebar__spacer" aria-hidden="true"></span>
       <ThemeSwitch />
       <UserAccount :user="user" @sign-out="$emit('sign-out')" @switch-account="$emit('sign-out')" @account-settings="$emit('account-settings')" />
@@ -147,6 +153,14 @@ defineEmits([
 .sidebar--collapsed .sidebar__account :deep(.account__info),
 .sidebar--collapsed .sidebar__account :deep(.account__switch) {
   display: none;
+}
+
+/* 窄栏内放不下账号弹层，固定到侧栏右侧展开，避免被 overflow 裁切 */
+.sidebar--collapsed .sidebar__account :deep(.account-pop) {
+  position: fixed;
+  left: 72px;
+  bottom: var(--space-16);
+  transform: none;
 }
 
 .collapsed-action {

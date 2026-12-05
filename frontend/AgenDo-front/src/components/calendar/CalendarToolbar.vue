@@ -1,7 +1,8 @@
 <script setup>
+import { computed } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 
-defineProps({
+const props = defineProps({
   label: { type: String, required: true },
   view: { type: String, default: 'month' },
 })
@@ -12,6 +13,14 @@ const views = [
   { key: 'week', label: '周' },
   { key: 'day', label: '日' },
 ]
+
+/** 翻页按钮文案随视图变化：月 / 周 / 日 */
+const units = {
+  month: { prev: '上一月', next: '下一月', reset: '本月' },
+  week: { prev: '上一周', next: '下一周', reset: '本周' },
+  day: { prev: '上一天', next: '下一天', reset: '今天' },
+}
+const copy = computed(() => units[props.view] || units.month)
 </script>
 
 <template>
@@ -19,14 +28,16 @@ const views = [
     <div class="toolbar__left">
       <h2 class="toolbar__month">{{ label }}</h2>
       <div class="toolbar__pager">
-        <button type="button" aria-label="上一段" @click="$emit('prev')">
-          <AppIcon name="chevron-left" :size="16" />
+        <button class="toolbar__step" type="button" :aria-label="copy.prev" @click="$emit('prev')">
+          <AppIcon name="chevron-left" :size="14" />
+          <span>{{ copy.prev }}</span>
         </button>
-        <button type="button" aria-label="下一段" @click="$emit('next')">
-          <AppIcon name="chevron-right" :size="16" />
+        <button class="toolbar__step" type="button" :aria-label="copy.next" @click="$emit('next')">
+          <span>{{ copy.next }}</span>
+          <AppIcon name="chevron-right" :size="14" />
         </button>
       </div>
-      <button v-if="view === 'month'" class="toolbar__today" type="button" @click="$emit('today')">本月</button>
+      <button class="toolbar__today" type="button" @click="$emit('today')">{{ copy.reset }}</button>
     </div>
 
     <div class="toolbar__right">
@@ -79,21 +90,24 @@ const views = [
 
 .toolbar__pager {
   display: flex;
-  gap: var(--space-2);
+  gap: var(--space-6);
 }
 
-.toolbar__pager button {
+.toolbar__step {
   display: flex;
   align-items: center;
-  justify-content: center;
-  width: 32px;
+  gap: var(--space-4);
   height: 32px;
+  padding: 0 var(--space-10);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-8);
+  background: var(--color-bg-card);
+  font-size: var(--font-size-12);
   color: var(--color-text-secondary);
+  white-space: nowrap;
 }
 
-.toolbar__pager button:hover {
-  background: var(--color-bg-card);
+.toolbar__step:hover {
   color: var(--color-text-primary);
 }
 

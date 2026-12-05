@@ -28,6 +28,7 @@ const ready = ref(false)
 const dirty = ref(false)
 const stale = ref(false)
 const error = ref('')
+const activeIndex = ref(-1)
 const authorName = computed(() => ws.user?.name || '')
 const blockTypes = [
   ['PARAGRAPH', '文本', 'type'], ['LIST', '项目符号', 'list'],
@@ -76,7 +77,14 @@ async function save(keepalive = false) {
   error.value = ''
   let saved = false
   try {
-    const result = await saveNote(props.note.id, { revision, title: title.value.trim() || '未命名笔记', body: body.value, keepalive })
+    // 标题只是本地展示样式，提交前剥离；同时转成纯数据，避免 mock 层克隆响应式对象失败
+    const savedBody = JSON.parse(JSON.stringify(body.value.map(node => {
+      if (!node.heading) return node
+      const copy = { ...node }
+      delete copy.heading
+      return copy
+    })))
+    const result = await saveNote(props.note.id, { revision, title: title.value.trim() || '未命名笔记', body: savedBody, keepalive })
     revision = result.revision
     ws.updateNoteRevision({ id: props.note.id, revision, title: result.title })
     if (version === editVersion) dirty.value = false
@@ -104,6 +112,83 @@ function importTasks() {
   }
   ws.openListPicker({ noteId: props.note.id, noteTitle: props.note.title, tasks })
 }
+/** 顶部工具栏作用于最近聚焦的正文块 */
+function focusBlock(index) {
+  activeIndex.value = index
+}
+function activeNode() {
+  const node = body.value[activeIndex.value]
+  return node && node.type !== 'ATTACHMENT' ? node : null
+}
+function nodeItems(node) {
+  if (node.type === 'PARAGRAPH') return [{ runs: node.runs || [] }]
+  return node.items?.length ? node.items : [{ runs: [] }]
+}
+function asParagraphs(node, heading = false) {
+  return nodeItems(node).map(item => ({
+    type: 'PARAGRAPH',
+    ...(heading ? { heading: true } : {}),
+    runs: item.runs || [],
+  }))
+}
+function swapBlock(replacement) {
+  if (activeIndex.value < 0) return
+  const nodes = Array.isArray(replacement) ? replacement : [replacement]
+  body.value.splice(activeIndex.value, 1, ...nodes)
+  changed()
+}
+function toolbarFormat(command) {
+  const selection = window.getSelection()
+  const field = document.activeElement?.closest?.('.block__input')
+  // 未选中文字时选中整块再格式化，点击即可看到加粗 / 斜体效果
+  if ((!selection || selection.isCollapsed) && field) {
+    const range = document.createRange()
+    range.selectNodeContents(field)
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.execCommand('styleWithCSS', false, false)
+    document.execCommand(command, false)
+    selection.collapseToEnd()
+    return
+  }
+  document.execCommand('styleWithCSS', false, false)
+  document.execCommand(command, false)
+}
+function toggleHeading() {
+  const node = activeNode()
+  if (!node) return
+  if (node.type === 'PARAGRAPH' && node.heading) {
+    delete node.heading
+    changed()
+    return
+  }
+  swapBlock(asParagraphs(node, true))
+}
+function toggleList(ordered) {
+  const node = activeNode()
+  if (!node) return
+  if (node.type === 'LIST' && Boolean(node.ordered) === ordered) {
+    swapBlock(asParagraphs(node))
+  } else {
+    swapBlock({
+      type: 'LIST',
+      ordered,
+      items: nodeItems(node).map(item => ({ runs: item.runs || [] })),
+    })
+  }
+}
+function toggleChecklist() {
+  const node = activeNode()
+  if (!node) return
+  if (node.type === 'CHECKLIST') {
+    swapBlock(asParagraphs(node))
+  } else {
+    swapBlock({
+      type: 'CHECKLIST',
+      items: nodeItems(node).map(item => ({ checked: Boolean(item.checked), runs: item.runs || [] })),
+    })
+  }
+}
 function add(kind, after = body.value.length - 1) {
   addMenuOpen.value = false
   if (kind === 'ATTACHMENT') { picker.value = true; return }
@@ -115,8 +200,13 @@ function add(kind, after = body.value.length - 1) {
 }
 function removeNode(index, item) {
   const node = body.value[index]
-  if (item != null && node.items.length > 1) node.items.splice(item, 1)
-  else body.value.splice(index, 1)
+  if (item != null && node.items.length > 1) {
+    node.items.splice(item, 1)
+  } else {
+    body.value.splice(index, 1)
+    if (activeIndex.value === index) activeIndex.value = -1
+    else if (activeIndex.value > index) activeIndex.value -= 1
+  }
   changed()
 }
 function attach(asset) {
@@ -238,10 +328,19 @@ onBeforeUnmount(() => {
               @input="changed" @blur="autoSave && save()" @keyup.enter="$event.target.blur()" />
             <div class="doc__meta"><span class="doc__author"><span class="doc__avatar">{{ authorName.slice(0, 1) }}</span>{{ authorName }}</span></div>
           </div>
+          <div class="doc__toolbar" role="toolbar" aria-label="文本格式">
+            <button type="button" class="doc__tool" title="加粗" aria-label="加粗" @mousedown.prevent @click="toolbarFormat('bold')"><AppIcon name="bold" :size="14" /></button>
+            <button type="button" class="doc__tool" title="斜体" aria-label="斜体" @mousedown.prevent @click="toolbarFormat('italic')"><AppIcon name="italic" :size="14" /></button>
+            <span class="doc__tool-sep" aria-hidden="true"></span>
+            <button type="button" class="doc__tool doc__tool--text" :class="{ 'doc__tool--on': activeNode()?.heading }" @mousedown.prevent @click="toggleHeading">标题</button>
+            <button type="button" class="doc__tool" title="无序列表" aria-label="无序列表" :class="{ 'doc__tool--on': activeNode()?.type === 'LIST' && !activeNode()?.ordered }" @mousedown.prevent @click="toggleList(false)"><AppIcon name="list" :size="14" /></button>
+            <button type="button" class="doc__tool doc__tool--text" title="有序列表" aria-label="有序列表" :class="{ 'doc__tool--on': activeNode()?.type === 'LIST' && activeNode()?.ordered }" @mousedown.prevent @click="toggleList(true)">1.</button>
+            <button type="button" class="doc__tool" title="待办清单" aria-label="待办清单" :class="{ 'doc__tool--on': activeNode()?.type === 'CHECKLIST' }" @mousedown.prevent @click="toggleChecklist"><AppIcon name="square-check" :size="14" /></button>
+          </div>
           <p v-if="error" role="status">{{ error }} <button v-if="stale || !ready" type="button" class="note__action" @click="reload">重新读取</button></p>
           <div class="doc__blocks">
             <template v-for="(node, index) in body" :key="key(node)">
-              <NoteBlock v-if="node.type === 'PARAGRAPH'" :block="node" @update="node.runs = $event; changed()" @add-after="add('PARAGRAPH', index)" @remove="removeNode(index)" />
+              <NoteBlock v-if="node.type === 'PARAGRAPH'" :block="node" @update="node.runs = $event; changed()" @add-after="add('PARAGRAPH', index)" @remove="removeNode(index)" @focus="focusBlock(index)" />
               <div v-else-if="node.type === 'ATTACHMENT'" class="doc__attachment">
                 <AppIcon name="paperclip" :size="14" />
                 <a :href="assetContent(node.assetId)" target="_blank" rel="noopener">{{ names[node.assetId] || '附件' }}</a>
@@ -252,7 +351,7 @@ onBeforeUnmount(() => {
                   :block="{ ...item, bullet: node.type === 'LIST' && (node.ordered ? itemIndex + 1 : true) }"
                   @update="item.runs = $event; changed()" @toggle="item.checked = !item.checked; changed()"
                   @add-after="node.items.splice(itemIndex + 1, 0, node.type === 'CHECKLIST' ? { runs: [], checked: false } : { runs: [] }); changed()"
-                  @remove="removeNode(index, itemIndex)" />
+                  @remove="removeNode(index, itemIndex)" @focus="focusBlock(index)" />
               </div>
             </template>
           </div>
@@ -603,6 +702,53 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: var(--space-2);
   margin-top: var(--space-20);
+}
+
+.doc__toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-16);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
+  background: var(--color-bg-card);
+}
+
+.doc__tool {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-6);
+  font-size: var(--font-size-12);
+  color: var(--color-text-secondary);
+}
+
+.doc__tool:hover {
+  background: var(--color-bg-page);
+  color: var(--color-text-primary);
+}
+
+.doc__tool--on {
+  background: var(--color-nav-active-bg);
+  color: var(--color-brand);
+}
+
+.doc__tool--text {
+  font-weight: var(--font-weight-medium);
+}
+
+.doc__tool-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 var(--space-4);
+  background: var(--color-border);
 }
 
 .doc__add {

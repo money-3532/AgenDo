@@ -1,14 +1,15 @@
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { noteLink, parseRuns, renderRuns } from '@/utils/note-runs'
 
 const props = defineProps({ block: { type: Object, required: true }, disabled: Boolean })
-const emit = defineEmits(['update', 'toggle', 'add-after', 'remove'])
+const emit = defineEmits(['update', 'toggle', 'add-after', 'remove', 'focus'])
 const field = ref(null)
 const link = ref('')
 const linkOpen = ref(false)
 const linkError = ref('')
+const float = ref({ show: false, top: 0, left: 0 })
 let selection
 
 function refresh() {
@@ -52,6 +53,29 @@ function paste(event) {
   document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
   update()
 }
+/** 选中本块文字时，在选区上方浮出格式化按钮 */
+function updateFloat() {
+  if (props.disabled) return
+  const el = field.value
+  const current = window.getSelection()
+  if (!el || !current || current.rangeCount === 0 || current.isCollapsed) {
+    if (!linkOpen.value) float.value.show = false
+    return
+  }
+  const range = current.getRangeAt(0)
+  if (!el.contains(range.commonAncestorContainer)) {
+    if (!linkOpen.value) float.value.show = false
+    return
+  }
+  const rect = range.getBoundingClientRect()
+  if (!rect.width && !rect.height) {
+    if (!linkOpen.value) float.value.show = false
+    return
+  }
+  float.value = { show: true, top: rect.top - 46, left: rect.left + rect.width / 2 }
+}
+onMounted(() => document.addEventListener('selectionchange', updateFloat))
+onBeforeUnmount(() => document.removeEventListener('selectionchange', updateFloat))
 </script>
 
 <template>
@@ -68,27 +92,87 @@ function paste(event) {
       <span v-if="block.bullet === true" class="block__bullet"></span>
       <span v-else-if="block.bullet">{{ block.bullet }}.</span>
       <div class="block__editor">
-        <div ref="field" class="block__input" :contenteditable="!disabled" role="textbox" aria-label="备忘正文" aria-multiline="true"
-          @input="update" @paste.prevent="paste" @drop.prevent @click.ctrl.prevent="openSavedLink"></div>
-        <div class="block__format" role="toolbar" aria-label="正文格式">
-          <button type="button" aria-label="粗体" :disabled="disabled" @mousedown.prevent @click="format('bold')"><AppIcon name="bold" :size="13" /></button>
-          <button type="button" aria-label="斜体" :disabled="disabled" @mousedown.prevent @click="format('italic')"><AppIcon name="italic" :size="13" /></button>
-          <button type="button" :disabled="disabled" @mousedown.prevent @click="openLink">链接</button>
-          <button type="button" :disabled="disabled" @mousedown.prevent @click="format('unlink')">移除链接</button>
-        </div>
-        <form v-if="linkOpen" class="block__format" @submit.prevent="addLink">
-          <input v-model="link" aria-label="链接地址" type="url" />
-          <button type="submit" :disabled="!selection || selection.collapsed">应用</button>
-          <button type="button" @click="linkOpen = false">取消</button>
-          <span v-if="linkError" role="alert">{{ linkError }}</span>
-        </form>
+        <div ref="field" class="block__input" :class="{ 'block__input--heading': block.heading }" :contenteditable="!disabled" role="textbox" aria-label="备忘正文" aria-multiline="true"
+          @input="update" @paste.prevent="paste" @drop.prevent @click.ctrl.prevent="openSavedLink" @focus="$emit('focus')"></div>
       </div>
     </div>
+    <Teleport to="body">
+      <div v-if="float.show && !disabled" class="block__float" :style="{ top: float.top + 'px', left: float.left + 'px' }" role="toolbar" aria-label="正文格式">
+        <button type="button" aria-label="粗体" @mousedown.prevent @click="format('bold')"><AppIcon name="bold" :size="14" /></button>
+        <button type="button" aria-label="斜体" @mousedown.prevent @click="format('italic')"><AppIcon name="italic" :size="14" /></button>
+        <span class="block__float-sep" aria-hidden="true"></span>
+        <button type="button" @mousedown.prevent @click="openLink">链接</button>
+        <button type="button" @mousedown.prevent @click="format('unlink')">取消链接</button>
+      </div>
+      <form v-if="linkOpen" class="block__float block__float--link" :style="{ top: float.top + 46 + 'px', left: float.left + 'px' }" @submit.prevent="addLink">
+        <input v-model="link" aria-label="链接地址" type="url" placeholder="https://" />
+        <button type="submit" :disabled="!selection || selection.collapsed">应用</button>
+        <button type="button" @click="linkOpen = false">取消</button>
+        <span v-if="linkError" role="alert">{{ linkError }}</span>
+      </form>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
-.block__editor { flex: 1; min-width: 0; } .block__input { min-height: 1.75em; white-space: pre-wrap; overflow-wrap: anywhere; } .block__input :deep(a) { color: var(--color-brand); text-decoration: underline; } .block__format { display: flex; gap: var(--space-8); flex-wrap: wrap; margin-top: var(--space-4); font-size: var(--font-size-11); color: var(--color-text-secondary); } .block__format { opacity: 0; } .block:hover .block__format, .block:focus-within .block__format { opacity: 1; } .block__format input { border: 1px solid var(--color-border-input); background: var(--color-bg-input); color: var(--color-text-primary); }
+.block__editor { flex: 1; min-width: 0; } .block__input { min-height: 1.75em; white-space: pre-wrap; overflow-wrap: anywhere; } .block__input :deep(a) { color: var(--color-brand); text-decoration: underline; }
+.block__float {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
+  background: var(--color-bg-card);
+  box-shadow: var(--shadow-hover);
+  transform: translateX(-50%);
+}
+
+.block__float button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 var(--space-5);
+  border-radius: var(--radius-5);
+  font-size: var(--font-size-11);
+  color: var(--color-text-secondary);
+}
+
+.block__float button:hover {
+  background: var(--color-bg-page);
+  color: var(--color-text-primary);
+}
+
+.block__float-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--color-border);
+}
+
+.block__float--link {
+  gap: var(--space-6);
+  padding: var(--space-6);
+}
+
+.block__float--link input {
+  width: 180px;
+  height: 26px;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius-5);
+  background: var(--color-bg-input);
+  font-size: var(--font-size-11);
+  color: var(--color-text-primary);
+}
+
+.block__float--link span[role='alert'] {
+  color: var(--color-danger-text);
+  font-size: var(--font-size-10);
+}
 .block {
   position: relative;
   display: flex;
