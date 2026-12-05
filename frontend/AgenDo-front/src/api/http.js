@@ -38,7 +38,7 @@ const errorMessages = {
   DEPENDENCY_UNAVAILABLE: '服务暂不可用，请稍后重试',
 }
 
-export async function request(path, { method = 'GET', body, query, headers, login = false } = {}) {
+export async function request(path, { method = 'GET', body, query, headers, login = false, keepalive = false } = {}) {
   if (USE_MOCK) return mockRequest(path, { method, body, query, login })
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(query ?? {})) {
@@ -57,6 +57,8 @@ export async function request(path, { method = 'GET', body, query, headers, logi
       credentials: 'same-origin',
       method,
       headers: requestHeaders,
+      // 页面卸载前的保存使用 keepalive，避免请求被浏览器中断
+      keepalive,
       ...(method !== 'GET' && body !== undefined ? { body: multipart ? body : JSON.stringify(body) } : {}),
     })
   } catch {

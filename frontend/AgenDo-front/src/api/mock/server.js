@@ -5,7 +5,7 @@ import {
   todo_details as seedTodoDetails,
   note_blocks as seedNoteBlocks,
 } from './agendo'
-import { addDays, daysBetween, parseDateKey, TODAY_KEY, toDateKey } from '@/utils/date'
+import { addDays, parseDateKey, TODAY_KEY, toDateKey } from '@/utils/date'
 
 const AUTH_KEY = 'agendo-mock-auth'
 const priorities = { later: 'DEFERABLE', normal: 'NORMAL', important: 'IMPORTANT', urgent: 'URGENT' }
@@ -142,8 +142,59 @@ function dropRelations(ref) {
   }
 }
 
+function checkRevision(resource, revision) {
+  if (revision != null && String(revision) !== resource.revision) {
+    fail('内容已更新，请刷新后重试', 409, 'REVISION_CONFLICT')
+  }
+}
+
 function occurrenceOn(event, date, occurrenceNo) {
-  return { ...event, seriesId: event.id, occurrenceNo: String(occurrenceNo), date }
+  const { overrides, exclusions: _exclusions, untilDate: _untilDate, ...rest } = event
+  const override = overrides?.[occurrenceNo] || {}
+  return { ...rest, ...override, seriesId: event.id, occurrenceNo: String(occurrenceNo), date: override.date || date }
+}
+
+function weekdayOf(date) {
+  return (parseDateKey(date).getDay() + 6) % 7 + 1
+}
+
+function normalizeRecurrence(recurrence, date) {
+  if (recurrence.type === 'WEEKLY' && !recurrence.weekdays?.length) {
+    return { ...recurrence, weekdays: [weekdayOf(date)] }
+  }
+  if (recurrence.type === 'MONTHLY' && !recurrence.dayOfMonth) {
+    return { ...recurrence, dayOfMonth: Number(date.slice(-2)) }
+  }
+  return recurrence
+}
+
+function matchesRecurrence(event, date) {
+  const rule = event.recurrence
+  if (!rule) return false
+  if (rule.type === 'DAILY') return true
+  if (rule.type === 'WEEKLY') return (rule.weekdays?.length ? rule.weekdays : [weekdayOf(date)]).includes(weekdayOf(date))
+  if (rule.type === 'MONTHLY') return Number(date.slice(-2)) === rule.dayOfMonth
+  return false
+}
+
+/** 按重复规则展开系列，occurrenceNo 从 1 开始（与后端一致） */
+function eachOccurrence(event, from, to) {
+  const result = []
+  const end = to || toDateKey(addDays(parseDateKey(event.date), 400))
+  let date = event.date
+  let occurrenceNo = 0
+  while (date < end) {
+    if (matchesRecurrence(event, date)) {
+      occurrenceNo += 1
+      if (!event.exclusions?.includes(occurrenceNo) && (!event.untilDate || date < event.untilDate)
+        && (!from || date >= from)) {
+        result.push({ date, occurrenceNo })
+      }
+    }
+    if (occurrenceNo > 400) break
+    date = toDateKey(addDays(parseDateKey(date), 1))
+  }
+  return result
 }
 
 function occurrences(from, to) {
@@ -153,24 +204,16 @@ function occurrences(from, to) {
       if ((!from || event.date >= from) && (!to || event.date < to)) result.push(event)
       continue
     }
-    const start = !from || from < event.date ? event.date : from
-    for (let date = start; !to || date < to; date = toDateKey(addDays(parseDateKey(date), 1))) {
-      const offset = daysBetween(event.date, date)
-      const weekday = (parseDateKey(date).getDay() + 6) % 7 + 1
-      const matches = event.recurrence.type === 'DAILY'
-        || event.recurrence.type === 'WEEKLY' && (event.recurrence.weekdays || [weekday]).includes(weekday)
-        || event.recurrence.type === 'MONTHLY' && Number(date.slice(-2)) === event.recurrence.dayOfMonth
-      if (matches) result.push(occurrenceOn(event, date, daysBetween(event.date, date)))
-      if (offset > 370) break
-    }
+    for (const item of eachOccurrence(event, from, to)) result.push(occurrenceOn(event, item.date, item.occurrenceNo))
   }
   return result
 }
 
 function seriesOccurrence(id, occurrenceNo) {
   const event = find(events, id)
-  const date = toDateKey(addDays(parseDateKey(event.date), Number(occurrenceNo)))
-  return occurrenceOn(event, date, occurrenceNo)
+  const target = eachOccurrence(event, null, null).find((item) => item.occurrenceNo === Number(occurrenceNo))
+  if (!target) fail('未找到该重复日程', 404, 'NOT_FOUND')
+  return occurrenceOn(event, target.date, target.occurrenceNo)
 }
 
 function noteText(note) {
@@ -246,19 +289,25 @@ export async function mockRequest(path, { method = 'GET', body, query = {}, logi
     const id = decode(todoMatch[1])
     const todo = find(todos, id)
     if (todoMatch[2] && method === 'POST') {
+      checkRevision(todo, body.revision)
       const statuses = { COMPLETE: 'COMPLETED', REOPEN: 'OPEN', CANCEL: 'CANCELED' }
-      if (!statuses[body.action]) fail('不支持的待办状态操作')
-      todo.status = statuses[body.action]
+      const target = statuses[body.action]
+      if (!target) fail('待办状态操作无效', 400, 'INVALID_REQUEST')
+      if (todo.status === target) return respond(todoView(todo))
+      if (target !== 'OPEN' && todo.status !== 'OPEN') fail('请先重开待办，再更改状态', 422, 'INVALID_TRANSITION')
+      todo.status = target
       return respond(todoView(touch(todo)))
     }
     if (method === 'GET') return respond(todoView(todo))
     if (method === 'PATCH') {
+      checkRevision(todo, body.revision)
       for (const key of ['title', 'description', 'deadline', 'priority', 'reminder']) {
         if (Object.hasOwn(body, key)) todo[key] = body[key]
       }
       return respond(todoView(touch(todo)))
     }
     if (method === 'DELETE') {
+      checkRevision(todo, query.revision)
       remove(todos, id)
       dropRelations({ type: 'TODO', id })
       return respond(null)
@@ -269,32 +318,80 @@ export async function mockRequest(path, { method = 'GET', body, query = {}, logi
   if (path === '/calendar/conflicts' && method === 'POST') return respond({ conflicts: [] })
   if (path === '/calendar/events' && method === 'POST') {
     const timestamp = now()
+    const recurrence = body.recurrence ? normalizeRecurrence(body.recurrence, body.date || TODAY_KEY) : null
     const event = {
-      id: nextId('event'), title: body.title, revision: '1', description: body.description || '',
+      id: nextId(recurrence ? 'series' : 'event'), title: body.title, revision: '1', description: body.description || '',
       createdAt: timestamp, updatedAt: timestamp, date: body.date || TODAY_KEY,
       startTime: body.allDay ? null : body.startTime || '09:00', endTime: body.allDay ? null : body.endTime || '10:00',
-      allDay: Boolean(body.allDay), recurrence: body.recurrence || null, reminder: body.reminder || { type: 'NONE' },
+      allDay: Boolean(body.allDay), recurrence, reminder: body.reminder || { type: 'NONE' },
+      ...(recurrence ? { overrides: {}, exclusions: [], untilDate: null } : {}),
     }
     events.push(event)
-    createRelations({ type: 'CALENDAR_EVENT', id: event.id }, body.links)
+    createRelations({ type: recurrence ? 'CALENDAR_SERIES' : 'CALENDAR_EVENT', id: event.id }, body.links)
+    if (recurrence) {
+      // 重复日程返回系列资源：seriesId + 首次发生的 occurrenceNo
+      const [first] = eachOccurrence(event, null, null)
+      if (!first) fail('重复规则无法生成日程', 400)
+      return respond(occurrenceOn(event, first.date, first.occurrenceNo))
+    }
     return respond(event)
   }
 
   const seriesMatch = path.match(/^\/calendar\/series\/([^/]+)\/occurrences\/([^/]+)$/)
   if (seriesMatch) {
     const id = decode(seriesMatch[1])
-    const occurrenceNo = decode(seriesMatch[2])
-    if (method === 'GET') return respond(seriesOccurrence(id, occurrenceNo))
+    const occurrenceNo = Number(decode(seriesMatch[2]))
     const event = find(events, id)
+    if (method === 'GET') return respond(seriesOccurrence(id, occurrenceNo))
+    const target = eachOccurrence(event, null, null).find((item) => item.occurrenceNo === occurrenceNo)
+    if (!target) fail('未找到该重复日程', 404, 'NOT_FOUND')
     if (method === 'PATCH') {
-      Object.assign(event, body.changes || {})
+      checkRevision(event, body.revision)
+      const scope = body.scope || 'ENTIRE_SERIES'
+      const changes = body.changes || {}
+      if (scope === 'THIS') {
+        event.overrides = event.overrides || {}
+        event.overrides[occurrenceNo] = { ...event.overrides[occurrenceNo], ...changes }
+        touch(event)
+        return respond({ seriesId: id, revision: event.revision })
+      }
+      if (scope === 'THIS_AND_FOLLOWING') {
+        // 截断原系列，并从本次开始创建一个应用了新字段的新系列
+        event.untilDate = target.date
+        touch(event)
+        const { overrides: _overrides, exclusions: _exclusions, untilDate: _untilDate, ...base } = event
+        const { recurrence, ...rest } = changes
+        const tail = {
+          ...base, ...rest, id: nextId('series'), revision: '1', createdAt: now(), updatedAt: now(),
+          date: rest.date || target.date, recurrence: recurrence ?? event.recurrence,
+          overrides: {}, exclusions: [], untilDate: null,
+        }
+        events.push(tail)
+        return respond({ seriesId: tail.id, revision: tail.revision })
+      }
+      for (const key of ['title', 'description', 'date', 'startTime', 'endTime', 'allDay', 'recurrence', 'reminder']) {
+        if (Object.hasOwn(changes, key)) event[key] = changes[key]
+      }
       touch(event)
       return respond({ seriesId: id, revision: event.revision })
     }
     if (method === 'DELETE') {
+      checkRevision(event, query.revision)
+      const scope = query.scope || 'ENTIRE_SERIES'
+      if (scope === 'THIS') {
+        event.exclusions = event.exclusions || []
+        event.exclusions.push(occurrenceNo)
+        touch(event)
+        return respond({ target: { type: 'CALENDAR_SERIES', id } })
+      }
+      if (scope === 'THIS_AND_FOLLOWING') {
+        event.untilDate = target.date
+        touch(event)
+        return respond({ target: { type: 'CALENDAR_SERIES', id } })
+      }
       remove(events, id)
       dropRelations({ type: 'CALENDAR_SERIES', id })
-      return respond({ target: { type: 'CALENDAR_SERIES', id } })
+      return respond(null)
     }
   }
 
@@ -304,12 +401,14 @@ export async function mockRequest(path, { method = 'GET', body, query = {}, logi
     const event = find(events, id)
     if (method === 'GET') return respond(event)
     if (method === 'PATCH') {
+      checkRevision(event, body.revision)
       for (const key of ['title', 'description', 'date', 'startTime', 'endTime', 'allDay', 'recurrence', 'reminder']) {
         if (Object.hasOwn(body, key)) event[key] = body[key]
       }
       return respond(touch(event))
     }
     if (method === 'DELETE') {
+      checkRevision(event, query.revision)
       remove(events, id)
       dropRelations({ type: 'CALENDAR_EVENT', id })
       return respond(null)
@@ -335,12 +434,14 @@ export async function mockRequest(path, { method = 'GET', body, query = {}, logi
     const note = find(notes, id)
     if (method === 'GET') return respond(note)
     if (method === 'PATCH') {
+      checkRevision(note, body.revision)
       for (const key of ['title', 'body', 'description']) {
         if (Object.hasOwn(body, key)) note[key] = body[key]
       }
       return respond(touch(note))
     }
     if (method === 'DELETE') {
+      checkRevision(note, query.revision)
       remove(notes, id)
       dropRelations({ type: 'NOTE', id })
       return respond(null)

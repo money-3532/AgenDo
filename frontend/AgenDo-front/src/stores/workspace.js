@@ -28,6 +28,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     todoTags: {},
     notes: [],
     notesLoading: false,
+    importing: false,
     listPicker: { visible: false, noteId: null, noteTitle: '', tasks: [], defaultListId: 'list-work' },
     toast: null,
   }),
@@ -63,18 +64,24 @@ export const useWorkspaceStore = defineStore('workspace', {
       try {
         const user = await getCurrentUser()
         this.setAuth({ user })
-      } catch {
-        this.clearSession()
+      } catch (failure) {
+        // 仅认证失败视为未登录；网络或服务端异常时保留当前状态，避免误清有效会话
+        if (failure?.status === 401 || failure?.status === 403) this.clearSession()
       }
     },
 
+    /** 退出登录：只有服务端确认后才清理本地状态，否则刷新页面会重新登录 */
     async logout() {
       try {
         await apiLogout()
-      } catch {
-        /* 服务端会话已失效时也要完成本地清理 */
+      } catch (failure) {
+        if (failure?.status !== 401) {
+          this.showToast('退出失败，请稍后重试')
+          return false
+        }
       }
       this.clearSession()
+      return true
     },
 
     async bootstrap() {
@@ -146,6 +153,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     },
 
     async confirmImport(listId) {
+      if (this.importing) return
       const { tasks, noteId } = this.listPicker
       const normalized = tasks.map((task) => ({
         title: String(task.title ?? task.text ?? task.content ?? task).trim(),
@@ -155,21 +163,49 @@ export const useWorkspaceStore = defineStore('workspace', {
         this.showToast('没有可导入的任务')
         return
       }
-      for (const task of normalized) {
-        const created = await createEntry({ type: 'todo', title: task.title, detail: {} })
-        if (task.checked) await apiToggleTodo(created.id, true, created.revision)
-        if (noteId) {
-          try {
-            await setEntryRelatedRefs(created.id, [{ id: noteId }])
-          } catch {
-            /* 待办已创建，关联失败不阻断其余任务导入 */
+      const list = this.todoLists.find((item) => item.id === listId)
+      // 同一弹窗内记录已创建的任务：创建/关联失败后重试时只补做未完成的步骤，避免重复创建
+      if (!this.listPicker.imported) this.listPicker.imported = []
+      const imported = this.listPicker.imported
+      this.importing = true
+      try {
+        for (let index = 0; index < normalized.length; index += 1) {
+          const task = normalized[index]
+          let record = imported[index]
+          if (!record) {
+            record = { entry: await createEntry({ type: 'todo', title: task.title, detail: {} }) }
+            imported[index] = record
+          }
+          if (task.checked && !record.completed) {
+            const { entry } = await apiToggleTodo(record.entry.id, true, record.entry.revision)
+            record.entry = entry
+            record.completed = true
+          }
+          if (noteId && !record.linked) {
+            try {
+              await setEntryRelatedRefs(record.entry.id, [{ id: noteId }])
+              record.linked = true
+              record.linkFailed = false
+            } catch {
+              // 待办已创建，关联失败单独计数，不阻断其余任务导入
+              record.linkFailed = true
+            }
           }
         }
+      } catch (failure) {
+        this.showToast(failure?.message || '导入失败，请重试')
+        return
+      } finally {
+        this.importing = false
       }
-      const list = this.todoLists.find((item) => item.id === listId)
+      const linkFailed = imported.filter((record) => record?.linkFailed && !record.linked).length
       this.listPicker.visible = false
       await Promise.all([this.loadTodos(), this.refreshMeta()])
-      this.showToast(`已导入 ${normalized.length} 个任务到「${list?.name || '清单'}」`)
+      this.showToast(
+        linkFailed
+          ? `已导入 ${normalized.length} 个任务到「${list?.name || '清单'}」，其中 ${linkFailed} 个未能关联笔记`
+          : `已导入 ${normalized.length} 个任务到「${list?.name || '清单'}」`,
+      )
     },
 
     showToast(text) {

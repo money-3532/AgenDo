@@ -287,15 +287,26 @@ const ensureRelatedRefs = () => {
 
 const persistRefs = async (newRefs) => {
   const entry = cal.drawerEntry
-  if (!entry) return
-  entry.related_refs = newRefs
+  if (!entry) return false
+  const previous = entry.related_refs
   const mirror = cal.entries.find((item) => item.id === entry.id)
+  const previousMirror = mirror?.related_refs
+  entry.related_refs = newRefs
   if (mirror) mirror.related_refs = newRefs
   // 草稿尚未有后端 id，关联在创建条目后统一提交
-  if (entry.id === 'draft') return
-  const saved = await setEntryRelatedRefs(entry.id, newRefs)
-  if (cal.drawerEntry?.id === entry.id) cal.drawerEntry.related_refs = saved.related_refs
-  if (mirror) mirror.related_refs = saved.related_refs
+  if (entry.id === 'draft') return true
+  try {
+    const saved = await setEntryRelatedRefs(entry.id, newRefs)
+    if (cal.drawerEntry?.id === entry.id) cal.drawerEntry.related_refs = saved.related_refs
+    if (mirror) mirror.related_refs = saved.related_refs
+    return true
+  } catch (failure) {
+    // 提交失败时回滚乐观更新，避免界面显示尚未保存的关联
+    if (cal.drawerEntry?.id === entry.id) cal.drawerEntry.related_refs = previous
+    if (mirror) mirror.related_refs = previousMirror
+    ws.showToast(failure?.message || '关联更新失败，请重试')
+    return false
+  }
 }
 
 const handleRelatedConfirm = async (ids) => {
@@ -309,8 +320,12 @@ const handleRelatedConfirm = async (ids) => {
       added++
     }
   }
-  if (added) await persistRefs(current)
-  ws.showToast(added ? `已关联 ${added} 条待办` : '未选择待办')
+  if (!added) {
+    ws.showToast('未选择待办')
+    return
+  }
+  if (!(await persistRefs(current))) return
+  ws.showToast(`已关联 ${added} 条待办`)
 }
 
 const handleNotePicked = async (note) => {
@@ -320,7 +335,7 @@ const handleNotePicked = async (note) => {
   const current = [...(cal.drawerEntry?.related_refs || [])]
   if (!current.some((r) => r.type === 'note' && r.id === note.id)) {
     current.push({ type: 'note', id: note.id })
-    await persistRefs(current)
+    if (!(await persistRefs(current))) return
     ws.showToast(`已关联备忘「${note.title}」`)
   }
 }
@@ -351,7 +366,7 @@ const closeImportModal = () => {
 }
 
 const handleSignOut = async () => {
-  await ws.logout()
+  if (!(await ws.logout())) return
   ai.$reset()
   cal.$reset()
   await router.replace('/login')
@@ -445,6 +460,7 @@ onMounted(() => Promise.all([ws.bootstrap().then(() => ai.loadHistory()), cal.lo
       :picker="ws.listPicker"
       :lists="ws.todoLists"
       :counts="ws.pendingCountByList"
+      :importing="ws.importing"
       @close="ws.closeListPicker"
       @confirm="ws.confirmImport"
     />

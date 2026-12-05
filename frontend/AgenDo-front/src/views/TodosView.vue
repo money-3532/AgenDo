@@ -47,7 +47,10 @@ const clearFilters = () => {
   filterCustomDate.value = ''
 }
 
-onMounted(() => cal.entries.length ? undefined : cal.load())
+onMounted(() => {
+  cal.loadToday()
+  if (!cal.entries.length) cal.load()
+})
 
 onBeforeUnmount(() => {
   clearTimeout(previewHideTimer)
@@ -154,16 +157,19 @@ const progressHint = computed(() => {
 })
 
 const todayEvents = computed(() =>
-  cal.entries
-    .filter((entry) => entry.type === 'event' && cal.details[entry.id]?.dateKey === TODAY_KEY)
+  cal.todaySnapshot.entries
+    .filter((entry) => entry.type === 'event' && cal.todaySnapshot.details[entry.id]?.dateKey === TODAY_KEY)
     .map((entry) => ({
       ...entry,
-      time: formatTime(cal.details[entry.id]?.start_at),
-      tag: cal.details[entry.id]?.tags?.[0] || null,
+      time: formatTime(cal.todaySnapshot.details[entry.id]?.start_at),
+      tag: cal.todaySnapshot.details[entry.id]?.tags?.[0] || null,
     }))
     .sort((a, b) => a.time.localeCompare(b.time))
     .slice(0, 4),
 )
+
+/** 导入到日历后同时刷新今日快照 */
+const refreshCalendar = () => Promise.all([cal.load(), cal.loadToday()])
 
 /** 待办安排到日历：打开日期选择弹窗 */
 const openImport = (entry) => {
@@ -377,7 +383,7 @@ const openPreviewEntry = (id) => {
       :visible="importModalVisible"
       :entry="importModalEntry"
       @close="closeImportModal"
-      @saved="cal.load"
+      @saved="refreshCalendar"
     />
   </AppLayout>
 </template>

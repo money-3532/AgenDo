@@ -2,8 +2,8 @@ import { displayEntry, entryPath } from './entries'
 import { readPages, request } from './http'
 
 export const getNote = id => request(entryPath(id))
-export const saveNote = (id, { revision, title, body }) => request(entryPath(id), {
-  method: 'PATCH', body: { revision, title, body },
+export const saveNote = (id, { revision, title, body, keepalive = false }) => request(entryPath(id), {
+  method: 'PATCH', body: { revision, title, body }, keepalive,
 })
 
 export async function getNotes() {

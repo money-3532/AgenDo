@@ -68,7 +68,7 @@ function changed() {
   clearTimeout(timer)
   if (autoSave.value && !stale.value) timer = setTimeout(save, 450)
 }
-async function save() {
+async function save(keepalive = false) {
   if (!ready.value || saving.value || stale.value || !dirty.value) return
   clearTimeout(timer)
   const version = editVersion
@@ -76,7 +76,7 @@ async function save() {
   error.value = ''
   let saved = false
   try {
-    const result = await saveNote(props.note.id, { revision, title: title.value.trim() || '未命名笔记', body: body.value })
+    const result = await saveNote(props.note.id, { revision, title: title.value.trim() || '未命名笔记', body: body.value, keepalive })
     revision = result.revision
     ws.updateNoteRevision({ id: props.note.id, revision, title: result.title })
     if (version === editVersion) dirty.value = false
@@ -130,12 +130,15 @@ async function unlink(index, assetId) {
   clearTimeout(timer)
   if (saving.value || stale.value) return
   const noteId = props.note.id.split(':')[1]
+  const target = body.value[index]
   saving.value = true
   error.value = ''
   try {
     const result = await removeAttachment(noteId, assetId, revision)
     revision = result.revision
-    body.value.splice(index, 1)
+    // 等待后端期间用户可能新增/删除块，按引用定位而不是沿用旧下标
+    const currentIndex = body.value.indexOf(target)
+    if (currentIndex !== -1) body.value.splice(currentIndex, 1)
     ws.updateNoteRevision({ id: props.note.id, revision })
   } catch (failure) {
     stale.value = failure.code === 'REVISION_CONFLICT'
@@ -166,21 +169,24 @@ function selectRelated(item) {
   if (item.type === 'note') return router.push({ name: 'note-detail', params: { id: item.id } })
   return cal.openEntry(item.id)
 }
-function flushSave() {
+function flushSave(keepalive = false) {
   clearTimeout(timer)
-  if (autoSave.value) void save()
+  if (autoSave.value) void save(keepalive)
+}
+function pageHide() {
+  flushSave(true)
 }
 function visibilityChanged() {
   if (document.visibilityState === 'hidden') flushSave()
 }
 onMounted(() => {
-  window.addEventListener('pagehide', flushSave)
+  window.addEventListener('pagehide', pageHide)
   document.addEventListener('visibilitychange', visibilityChanged)
   reload()
 })
 onBeforeUnmount(() => {
   active = false
-  window.removeEventListener('pagehide', flushSave)
+  window.removeEventListener('pagehide', pageHide)
   document.removeEventListener('visibilitychange', visibilityChanged)
   flushSave()
 })

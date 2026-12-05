@@ -32,6 +32,9 @@ let hoverPreviewHovered = false
 export const useCalendarStore = defineStore('calendar', {
   state: () => ({
     loading: false,
+    /** 请求序号：快速翻页/切换筛选时丢弃过期响应 */
+    loadToken: 0,
+    entryToken: 0,
     summary: null,
     cursor: parseDateKey(TODAY_KEY),
     activeDate: TODAY_KEY,
@@ -42,6 +45,8 @@ export const useCalendarStore = defineStore('calendar', {
     filters: { type: null, includeCompleted: true },
     entries: [],
     details: {},
+    /** 今日快照：其他页面（待办页）只读，不受日历当前月份/筛选影响 */
+    todaySnapshot: { entries: [], details: {} },
     tags: [],
     entryTags: [],
     overview: null,
@@ -140,6 +145,7 @@ export const useCalendarStore = defineStore('calendar', {
 
   actions: {
     async load() {
+      const token = ++this.loadToken
       this.loading = true
       try {
         const { from, to } = this.fetchRange
@@ -149,6 +155,8 @@ export const useCalendarStore = defineStore('calendar', {
           type: this.filters.type,
           include_completed: this.filters.includeCompleted,
         })
+        // 翻页/切筛选过快时，旧请求的响应直接丢弃
+        if (token !== this.loadToken) return
         this.entries = data.entries
         this.tags = data.tags
         this.entryTags = data.entry_tags
@@ -156,7 +164,7 @@ export const useCalendarStore = defineStore('calendar', {
         this.navCounts = data.nav_counts
         this.details = this.buildDetails(data)
       } finally {
-        this.loading = false
+        if (token === this.loadToken) this.loading = false
       }
     },
 
@@ -203,6 +211,12 @@ export const useCalendarStore = defineStore('calendar', {
 
     async loadSummary() {
       this.summary = await getSidebarSummary()
+    },
+
+    /** 单独读取今天的条目，避免复用其他月份或筛选后的日历缓存 */
+    async loadToday() {
+      const data = await getCalendar({ from: TODAY_KEY, to: TODAY_KEY, include_completed: true })
+      this.todaySnapshot = { entries: data.entries, details: this.buildDetails(data) }
     },
 
     setView(view) {
@@ -281,12 +295,15 @@ export const useCalendarStore = defineStore('calendar', {
     },
 
     async openEntry(entryId) {
+      const token = ++this.entryToken
       this.drawerLoading = true
       this.hoverPreview.visible = false
       try {
-        this.drawerEntry = await getEntry(entryId)
+        const entry = await getEntry(entryId)
+        if (token !== this.entryToken) return
+        this.drawerEntry = entry
       } finally {
-        this.drawerLoading = false
+        if (token === this.entryToken) this.drawerLoading = false
       }
     },
 
@@ -296,14 +313,13 @@ export const useCalendarStore = defineStore('calendar', {
       if (!entry) return
       const title = (payload?.title || entry.title || '').trim() || '未命名条目'
       const description = payload?.description ?? entry.description ?? ''
-      if (entry.id === 'draft') {
+      const justCreated = entry.id === 'draft'
+      if (justCreated) {
         const created = await createEntry({ type: entry.type, title, description, detail: payload?.detail ?? entry.detail, key: payload?.key })
-        if (entry.related_refs?.length) await setEntryRelatedRefs(created.id, entry.related_refs)
-        if (created.type === 'todo' && payload?.completionStatus === 'completed') {
-          await updateEntry(created.id, { completion_status: 'completed', revision: created.revision })
-        }
+        // 创建成功后立刻改用真实 id：后续关联/状态更新失败时，重试走编辑路径，不会重复创建
+        Object.assign(entry, { id: created.id, revision: created.revision })
       } else {
-        await updateEntry(entry.id, {
+        const saved = await updateEntry(entry.id, {
           title,
           description,
           completion_status: payload?.completionStatus,
@@ -312,6 +328,15 @@ export const useCalendarStore = defineStore('calendar', {
           revision: payload?.revision ?? entry.revision,
           scope: payload?.scope,
         })
+        // 系列修改接口只返回 revision；普通条目重新读取后拿到最新修订号，供失败重试使用
+        entry.revision = saved?.revision ?? String(Number(entry.revision || 0) + 1)
+      }
+      if (entry.related_refs?.length && !entry.relatedApplied) {
+        await setEntryRelatedRefs(entry.id, entry.related_refs)
+        entry.relatedApplied = true
+      }
+      if (justCreated && entry.type === 'todo' && payload?.completionStatus === 'completed') {
+        await updateEntry(entry.id, { completion_status: 'completed', revision: entry.revision })
       }
       if (this.drawerEntry === entry) this.closeEntry()
       await this.load()
