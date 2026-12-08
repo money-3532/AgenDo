@@ -58,7 +58,7 @@ async function describeSteps(steps) {
 const stepFor = candidate => ({
   stepId: candidate.stepId, action: candidate.action,
   args: Object.fromEntries(candidate.fields.map(field => [field.key, field.kind === 'json' ? JSON.parse(field.value) : field.value])),
-  dependsOn: candidate.dependsOn,
+  dependsOn: Array.from(candidate.dependsOn || []),
 })
 function prepareCandidates(source) {
   const candidates = source.filter(candidate => Object.hasOwn(actions, candidate.action))
@@ -84,6 +84,7 @@ function taskData(operation, plan) {
     return {
       id: step.stepId, operation: actions[details?.action] ?? step.stepId,
       status: step.status, statusLabel: operation.phase === 'READY' ? '待你确认' : stepLabels[step.status],
+      reason: step.reason, evidence: step.evidence,
       summary: step.reason, output: step.output, details,
     }
   })
@@ -99,7 +100,7 @@ export const useAiStore = defineStore('ai', {
   state: () => ({
     messages: [], pending: [], queued: [], thinking: false, draft: '',
     task: null, taskLoading: false, currentPlan: null, seq: 0, interactionId: null,
-    attachment: null, input: null, clarificationPrompt: '',
+    attachment: null, input: null, clarificationPrompt: '', questions: [],
     historyAccount: null, candidates: [], editingCandidates: false, previewIntent: null,
     undoDraft: null, taskError: '', pollVersion: 0,
   }),
@@ -125,7 +126,7 @@ export const useAiStore = defineStore('ai', {
     },
 
     pushMessage(role, text) {
-      this.messages.push({ id: ++this.seq, role, text })
+      this.messages.push({ id: ++this.seq, role, text, at: Date.now() })
       if (this.historyAccount && globalThis.indexedDB) {
         const history = JSON.parse(JSON.stringify({ messages: this.messages, plan: this.currentPlan }))
         void writeChat(this.historyAccount, history).catch(() => {
@@ -170,15 +171,19 @@ export const useAiStore = defineStore('ai', {
         if (useWorkspaceStore().user?.id !== accountId) return
         if (analysis.kind === 'CLARIFICATION') {
           this.clarificationPrompt = fullPrompt
+          this.questions = analysis.questions ?? []
           this.pushMessage('ai', analysis.questions?.map((question) => question.text).join('\n') || '请补充具体要求。')
           return
         }
         this.interactionId = null
         this.clarificationPrompt = ''
+        this.questions = []
         this.input = null
         const candidates = prepareCandidates(analysis.candidates ?? [])
-        if (!candidates.length) {
-          this.pushMessage('ai', '没有可执行的候选操作。')
+        if (analysis.kind === 'NO_ACTION' || !candidates.length) {
+          this.pushMessage('ai', analysis.kind === 'NO_ACTION'
+            ? '没有识别到可执行的操作，可以换一种说法再试。'
+            : '没有可执行的候选操作。')
           return
         }
         this.candidates = candidates

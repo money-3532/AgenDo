@@ -6,6 +6,7 @@ import { useAiStore } from '@/stores/ai'
 const props = defineProps({
   loading: { type: Boolean, default: false },
   phase: { type: String, default: null },
+  historyOpen: { type: Boolean, default: false },
 })
 defineEmits(['cancel', 'toggle-history'])
 
@@ -33,6 +34,14 @@ const pickPrompt = (item) => {
       <button v-for="item in prompts" :key="item.label" class="composer__prompt" type="button" @click="pickPrompt(item)">
         <AppIcon :name="item.icon" :size="13" />
         {{ item.label }}
+      </button>
+    </div>
+
+    <div v-if="ai.attachment" class="composer__attachment">
+      <AppIcon name="paperclip" :size="12" />
+      <span>{{ ai.attachment.name }}</span>
+      <button type="button" aria-label="移除附件" @click="ai.attachment = null">
+        <AppIcon name="x" :size="12" />
       </button>
     </div>
 
@@ -65,7 +74,7 @@ const pickPrompt = (item) => {
 
     <div class="composer__foot">
       <button type="button" class="composer__link" :disabled="!canCancel" @click="$emit('cancel')">终止任务</button>
-      <button type="button" class="composer__link" @click="$emit('toggle-history')">历史对话</button>
+      <button type="button" class="composer__link" @click="$emit('toggle-history')">{{ historyOpen ? '返回任务' : '历史对话' }}</button>
     </div>
   </footer>
 </template>
@@ -119,6 +128,30 @@ const pickPrompt = (item) => {
   border: 1px solid var(--color-border-input);
   border-radius: var(--radius-10);
   background: var(--color-bg-card);
+}
+
+.composer__attachment {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  margin-bottom: var(--space-6);
+  padding: var(--space-5) var(--space-8);
+  border-radius: var(--radius-6);
+  background: var(--color-ai-button-bg);
+  font-size: var(--font-size-10);
+  color: var(--color-ai-button-text);
+}
+
+.composer__attachment span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer__attachment button {
+  display: flex;
+  color: var(--color-text-muted);
 }
 
 .composer__icon {

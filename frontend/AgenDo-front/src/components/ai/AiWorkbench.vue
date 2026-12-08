@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { TODAY_KEY, formatDateCN, formatTime, toDateKey } from '@/utils/date'
 import { useAiStore } from '@/stores/ai'
@@ -9,6 +9,8 @@ import AiResultPanel from './AiResultPanel.vue'
 import AiUndoSheet from './AiUndoSheet.vue'
 import AiConfirmBar from './AiConfirmBar.vue'
 import AiComposer from './AiComposer.vue'
+import AiConversation from './AiConversation.vue'
+import AiStatusBar from './AiStatusBar.vue'
 
 const props = defineProps({
   taskData: { type: Object, default: null },
@@ -18,12 +20,13 @@ defineEmits(['close', 'confirm', 'cancel', 'open-entry'])
 
 const ai = useAiStore()
 const showHistory = ref(false)
+const bodyRef = ref(null)
 
 const task = computed(() => props.taskData?.task || null)
 const steps = computed(() => props.taskData?.steps || [])
 const phase = computed(() => props.taskData?.operation?.phase)
 const doneCount = computed(() => steps.value.filter((step) => step.status === 'SUCCEEDED').length)
-const phaseLabel = computed(() => ({ READY: '等待确认', RUNNING: '执行中', RECONCILING: '核实中', FINISHED: '已结束', DRAFT: '草稿' })[phase.value])
+const stopReason = computed(() => props.taskData?.operation?.stopReason || '')
 
 const createdLabel = computed(() => {
   const raw = task.value?.created_at
@@ -31,6 +34,14 @@ const createdLabel = computed(() => {
   const stamp = toDateKey(new Date(raw)) === TODAY_KEY ? `今天 ${formatTime(raw)}` : `${formatDateCN(raw.slice(0, 10))} ${formatTime(raw)}`
   return `任务创建于 ${stamp}`
 })
+
+watch(
+  () => [ai.messages.length, ai.thinking, phase.value, ai.editingCandidates, ai.undoDraft],
+  async () => {
+    await nextTick()
+    bodyRef.value?.scrollTo({ top: bodyRef.value.scrollHeight, behavior: 'smooth' })
+  },
+)
 </script>
 
 <template>
@@ -45,7 +56,7 @@ const createdLabel = computed(() => {
           </span>
           <div class="ai-drawer__heading">
             <h2 class="ai-drawer__title">智能任务工作台</h2>
-            <span class="ai-drawer__subtitle">{{ createdLabel }}</span>
+            <span class="ai-drawer__subtitle">{{ createdLabel || (steps.length ? `共 ${steps.length} 个步骤` : '先分析，后执行') }}</span>
           </div>
         </div>
         <button class="ai-drawer__close" type="button" aria-label="关闭" @click="$emit('close')">
@@ -53,47 +64,63 @@ const createdLabel = computed(() => {
         </button>
       </header>
 
-      <div class="ai-drawer__body" :class="{ 'ai-drawer__body--loading': loading }">
-        <section v-if="task && !showHistory" class="instruction">
-          <span class="instruction__label">
-            <AppIcon name="text-quote" :size="11" />
-            你的原始指令
-          </span>
-          <p class="instruction__text">{{ task?.instruction }}</p>
-        </section>
-        <section v-else class="instruction" aria-live="polite">
-          <p v-if="!ai.messages.length" class="instruction__text">输入你要处理的事项。</p>
-          <p v-for="message in ai.messages" :key="message.id" class="instruction__text">{{ message.text }}</p>
-        </section>
-
-        <div v-if="phase" class="status-row">
-          <span class="status-pill">{{ phaseLabel }}</span>
-          <span class="status-row__text">已完成 {{ doneCount }} / {{ steps.length }} 步</span>
-        </div>
-
-        <AiCandidateList v-if="ai.editingCandidates && ai.candidates.length" :loading="loading" />
-
-        <p v-if="ai.taskError" role="status">{{ ai.taskError }}</p>
-
-        <AiPlanPreview
-          v-if="steps.length && !ai.editingCandidates"
-          :steps="steps"
-          @open-entry="id => $emit('open-entry', id)"
+      <div ref="bodyRef" class="ai-drawer__body" :class="{ 'ai-drawer__body--loading': loading }">
+        <AiConversation
+          :messages="ai.messages"
+          :thinking="ai.thinking"
+          :questions="ai.questions"
+          @pick="(text) => (ai.draft = text)"
         />
 
-        <AiResultPanel v-if="phase && !ai.editingCandidates" :task-data="taskData" :loading="loading" />
+        <button
+          v-if="showHistory && task"
+          class="ai-drawer__back"
+          type="button"
+          @click="showHistory = false"
+        >返回当前任务</button>
 
-        <AiUndoSheet v-if="ai.undoDraft" :loading="loading" />
+        <template v-if="!showHistory">
+          <AiStatusBar
+            v-if="phase"
+            :phase="phase"
+            :done-count="doneCount"
+            :total="steps.length"
+            :stop-reason="stopReason"
+          />
 
-        <AiConfirmBar
-          v-if="phase === 'READY' && taskData.verified && !ai.editingCandidates"
-          :count="steps.length"
-          :loading="loading"
-          @confirm="$emit('confirm')"
-        />
+          <AiCandidateList v-if="ai.editingCandidates && ai.candidates.length" :loading="loading" />
+
+          <p v-if="ai.taskError" class="ai-error" role="status">
+            <AppIcon name="alert-triangle" :size="12" />
+            {{ ai.taskError }}
+          </p>
+
+          <AiPlanPreview
+            v-if="steps.length && !ai.editingCandidates"
+            :steps="steps"
+            @open-entry="id => $emit('open-entry', id)"
+          />
+
+          <AiResultPanel v-if="phase && !ai.editingCandidates" :task-data="taskData" :loading="loading" />
+
+          <AiUndoSheet v-if="ai.undoDraft" :loading="loading" />
+
+          <AiConfirmBar
+            v-if="phase === 'READY' && taskData.verified && !ai.editingCandidates"
+            :count="steps.length"
+            :loading="loading"
+            @confirm="$emit('confirm')"
+          />
+        </template>
       </div>
 
-      <AiComposer :loading="loading" :phase="phase" @cancel="$emit('cancel')" @toggle-history="showHistory = !showHistory" />
+      <AiComposer
+        :loading="loading"
+        :phase="phase"
+        :history-open="showHistory"
+        @cancel="$emit('cancel')"
+        @toggle-history="showHistory = !showHistory"
+      />
     </aside>
   </div>
 </template>
@@ -139,6 +166,23 @@ const createdLabel = computed(() => {
   background: var(--color-step-pending-bg);
 }
 
+.ai-drawer .step--running {
+  border-color: var(--color-border-selected);
+  background: var(--color-bg-active);
+}
+
+.ai-drawer .step--failed {
+  border-color: var(--color-danger-text);
+}
+
+.ai-drawer .step--unknown {
+  border-color: var(--color-step-pending-border);
+}
+
+.ai-drawer .step--skipped {
+  opacity: 0.7;
+}
+
 .ai-drawer .step__head {
   display: flex;
   align-items: center;
@@ -157,9 +201,25 @@ const createdLabel = computed(() => {
   color: var(--color-tag-green-text);
 }
 
-.ai-drawer .step--waiting .step__icon {
+.ai-drawer .step--waiting .step__icon,
+.ai-drawer .step--unknown .step__icon {
   background: var(--color-tag-amber-bg);
   color: var(--color-tag-amber-text);
+}
+
+.ai-drawer .step--running .step__icon {
+  background: var(--color-tag-blue-bg);
+  color: var(--color-tag-blue-text);
+}
+
+.ai-drawer .step--failed .step__icon {
+  background: var(--color-tag-neutral-bg);
+  color: var(--color-danger-text);
+}
+
+.ai-drawer .step--skipped .step__icon {
+  background: var(--color-chip-neutral-bg);
+  color: var(--color-text-muted);
 }
 
 .ai-drawer .step__name {
@@ -174,8 +234,21 @@ const createdLabel = computed(() => {
   color: var(--color-tag-green-text);
 }
 
-.ai-drawer .step--waiting .step__state {
+.ai-drawer .step--waiting .step__state,
+.ai-drawer .step--unknown .step__state {
   color: var(--color-tag-amber-text);
+}
+
+.ai-drawer .step--running .step__state {
+  color: var(--color-tag-blue-text);
+}
+
+.ai-drawer .step--failed .step__state {
+  color: var(--color-danger-text);
+}
+
+.ai-drawer .step--skipped .step__state {
+  color: var(--color-text-muted);
 }
 
 .ai-drawer .step__tool {
@@ -189,6 +262,13 @@ const createdLabel = computed(() => {
   font-size: var(--font-size-10);
   line-height: 1.6;
   color: var(--color-text-secondary);
+}
+
+.ai-drawer .step__reason {
+  padding-left: var(--space-20);
+  font-size: var(--font-size-10);
+  line-height: 1.6;
+  color: var(--color-danger-text);
 }
 
 .ai-drawer .ai-confirm {
@@ -207,6 +287,11 @@ const createdLabel = computed(() => {
 
 .ai-drawer .ai-confirm:hover {
   background: var(--color-brand-hover);
+}
+
+.ai-drawer .ai-confirm:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 </style>
 
@@ -229,7 +314,7 @@ const createdLabel = computed(() => {
   right: 0;
   display: flex;
   flex-direction: column;
-  width: var(--drawer-width);
+  width: clamp(440px, 48vw, 780px);
   height: 100%;
   background: var(--color-bg-card);
   box-shadow: var(--shadow-drawer);
@@ -289,45 +374,21 @@ const createdLabel = computed(() => {
   opacity: 0.6;
 }
 
-.instruction {
+.ai-drawer__back {
+  align-self: flex-start;
+  font-size: var(--font-size-10);
+  color: var(--color-text-link);
+}
+
+.ai-error {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-  padding: var(--space-10) var(--space-12);
+  align-items: flex-start;
+  gap: var(--space-6);
+  padding: var(--space-8) var(--space-10);
   border-radius: var(--radius-8);
-  background: var(--color-bg-page);
-}
-
-.instruction__label {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
+  background: var(--color-tag-neutral-bg);
   font-size: var(--font-size-10);
-  color: var(--color-text-muted);
-}
-
-.instruction__text {
-  font-size: var(--font-size-11);
-  line-height: 1.7;
-  color: var(--color-text-primary);
-}
-
-.status-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.status-pill {
-  padding: var(--space-3) var(--space-8);
-  border-radius: var(--radius-4);
-  background: var(--color-tag-amber-bg);
-  font-size: var(--font-size-10);
-  color: var(--color-tag-amber-text);
-}
-
-.status-row__text {
-  font-size: var(--font-size-10);
-  color: var(--color-text-muted);
+  line-height: 1.6;
+  color: var(--color-danger-text);
 }
 </style>

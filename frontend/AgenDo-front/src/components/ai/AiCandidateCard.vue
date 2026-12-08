@@ -10,40 +10,183 @@ const props = defineProps({
 const ai = useAiStore()
 const candidate = computed(() => ai.candidates[props.index])
 
+const enums = {
+  priority: [['NORMAL', '常规'], ['IMPORTANT', '重要'], ['URGENT', '紧急'], ['DEFERABLE', '可延后']],
+  scope: [['THIS', '仅本次'], ['THIS_AND_FOLLOWING', '本次及以后'], ['ENTIRE_SERIES', '整个系列']],
+  action: [['COMPLETE', '完成'], ['CANCEL', '取消'], ['REOPEN', '重开']],
+}
+const optionsFor = (field) => {
+  if (field.key === 'action' && candidate.value?.action !== 'TODO_SET_STATE') return null
+  return enums[field.key] || null
+}
+const isDate = (field) => ['date', 'deadline'].includes(field.key)
+const isTime = (field) => ['startTime', 'endTime'].includes(field.key)
+const isLong = (field) => ['description', 'body', 'changes'].includes(field.key)
+
+const sourceLabel = computed(() => {
+  const source = candidate.value?.source
+  if (!source) return ''
+  const parts = []
+  if (source.page) parts.push(`第 ${source.page} 页`)
+  if (source.paragraph) parts.push(`第 ${source.paragraph} 段`)
+  if (source.row) parts.push(`第 ${source.row} 行`)
+  if (source.column) parts.push(`第 ${source.column} 列`)
+  if (source.excerpt) parts.push(source.excerpt)
+  return parts.join(' · ')
+})
+
 const setSelected = (value) => {
   ai.candidates[props.index].selected = value
 }
 </script>
 
 <template>
-  <article v-if="candidate" class="step resource-form">
-    <label><input type="checkbox" :checked="candidate.selected" :disabled="disabled" @change="setSelected($event.target.checked)" /> {{ candidate.label }}</label>
-    <p v-if="candidate.source" class="step__summary">
-      <span v-if="candidate.source.page">第 {{ candidate.source.page }} 页</span>
-      <span v-if="candidate.source.paragraph">第 {{ candidate.source.paragraph }} 段</span>
-      <span v-if="candidate.source.row">第 {{ candidate.source.row }} 行</span>
-      {{ candidate.source.excerpt }}
-    </p>
-    <label v-for="field in candidate.fields" :key="field.key">
-      {{ field.label }}
-      <input v-if="field.kind === 'boolean'" v-model="field.value" type="checkbox" :disabled="!candidate.selected || disabled" />
-      <textarea v-else-if="field.kind === 'json'" v-model="field.value" rows="2" :disabled="!candidate.selected || disabled"></textarea>
-      <input v-else v-model="field.value" :disabled="!candidate.selected || disabled" />
-    </label>
+  <article v-if="candidate" class="candidate" :class="{ 'candidate--off': !candidate.selected }">
+    <header class="candidate__head">
+      <label class="candidate__check">
+        <input
+          type="checkbox"
+          :checked="candidate.selected"
+          :disabled="disabled"
+          @change="setSelected($event.target.checked)"
+        />
+        <span class="candidate__index">{{ index + 1 }}</span>
+        <span class="candidate__label">{{ candidate.label }}</span>
+      </label>
+      <span class="candidate__action">{{ candidate.action }}</span>
+    </header>
+
+    <p v-if="sourceLabel" class="candidate__source">来源：{{ sourceLabel }}</p>
+
+    <div v-if="candidate.selected" class="candidate__fields">
+      <label v-for="field in candidate.fields" :key="field.key" class="candidate__field">
+        <span class="candidate__key">{{ field.label }}</span>
+        <input
+          v-if="field.kind === 'boolean'"
+          v-model="field.value"
+          type="checkbox"
+          :disabled="disabled"
+        />
+        <select v-else-if="optionsFor(field)" v-model="field.value" :disabled="disabled">
+          <option v-for="[value, label] in optionsFor(field)" :key="value" :value="value">{{ label }}</option>
+        </select>
+        <textarea
+          v-else-if="field.kind === 'json' || isLong(field)"
+          v-model="field.value"
+          rows="3"
+          :disabled="disabled"
+        ></textarea>
+        <input v-else-if="isDate(field)" v-model="field.value" type="date" :disabled="disabled" />
+        <input v-else-if="isTime(field)" v-model="field.value" type="time" :disabled="disabled" />
+        <input v-else v-model="field.value" type="text" :disabled="disabled" />
+      </label>
+    </div>
   </article>
 </template>
 
 <style scoped>
-.step.resource-form {
-  display: grid;
-  align-items: start;
+.candidate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-7);
+  padding: var(--space-10);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
 }
 
-.step textarea {
-  max-width: 100%;
-  background: var(--color-bg-input);
+.candidate--off {
+  background: var(--color-bg-page);
+}
+
+.candidate__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.candidate__check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.candidate__index {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-ai-button-bg);
+  font-size: var(--font-size-9);
+  color: var(--color-ai-button-text);
+}
+
+.candidate__label {
+  font-size: var(--font-size-11);
+  font-weight: var(--font-weight-medium);
   color: var(--color-text-primary);
+}
+
+.candidate__action {
+  flex-shrink: 0;
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-4);
+  background: var(--color-chip-neutral-bg);
+  font-size: var(--font-size-9);
+  color: var(--color-text-muted);
+}
+
+.candidate__source {
+  padding-left: var(--space-22);
+  font-size: var(--font-size-9);
+  line-height: 1.6;
+  color: var(--color-text-muted);
+}
+
+.candidate__fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding-left: var(--space-22);
+}
+
+.candidate__field {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-8);
+}
+
+.candidate__key {
+  padding-top: var(--space-6);
+  font-size: var(--font-size-10);
+  color: var(--color-text-secondary);
+}
+
+.candidate__field input,
+.candidate__field select,
+.candidate__field textarea {
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-5) var(--space-8);
   border: 1px solid var(--color-border-input);
-  border-radius: var(--radius-8);
+  border-radius: var(--radius-6);
+  background: var(--color-bg-input);
+  font-size: var(--font-size-10);
+  color: var(--color-text-primary);
+}
+
+.candidate__field input[type='checkbox'] {
+  width: auto;
+  margin-top: var(--space-7);
+}
+
+.candidate__field textarea {
+  resize: vertical;
+  line-height: 1.6;
 }
 </style>
