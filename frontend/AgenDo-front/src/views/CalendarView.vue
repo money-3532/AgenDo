@@ -70,6 +70,19 @@ const shiftMonth = async (direction) => {
           @new-entry="store.openDraft()"
         />
 
+        <div v-if="store.error" class="calendar-error" role="alert">
+          <AppIcon name="alert-triangle" :size="14" />
+          <span class="calendar-error__text">{{ store.error }}</span>
+          <button
+            class="calendar-error__retry"
+            type="button"
+            :disabled="store.loading"
+            @click="store.load()"
+          >
+            {{ store.loading ? '重试中…' : '重试' }}
+          </button>
+        </div>
+
         <OverviewBar v-if="store.view !== 'week'" :overview="store.overview" />
 
         <MonthGrid
@@ -130,6 +143,44 @@ const shiftMonth = async (direction) => {
   min-height: 0;
   background: var(--color-bg-page);
   view-transition-name: month-page;
+}
+
+.calendar-error {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--space-8);
+  padding: var(--space-8) var(--space-12);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-8);
+  background: var(--color-chip-neutral-bg);
+  color: var(--color-danger-text);
+  font-size: var(--font-size-12);
+}
+
+.calendar-error__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.calendar-error__retry {
+  flex-shrink: 0;
+  padding: var(--space-3) var(--space-10);
+  border: 1px solid currentColor;
+  border-radius: var(--radius-6);
+  background: transparent;
+  color: inherit;
+  font-size: var(--font-size-12);
+  cursor: pointer;
+}
+
+.calendar-error__retry:hover:not(:disabled) {
+  background: var(--color-mask);
+}
+
+.calendar-error__retry:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .calendar-legend {

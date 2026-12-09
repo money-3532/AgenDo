@@ -32,6 +32,8 @@ let hoverPreviewHovered = false
 export const useCalendarStore = defineStore('calendar', {
   state: () => ({
     loading: false,
+    /** 上次加载失败的原因；有值时页面展示错误提示与重试入口 */
+    error: null,
     /** 请求序号：快速翻页/切换筛选时丢弃过期响应 */
     loadToken: 0,
     entryToken: 0,
@@ -163,6 +165,10 @@ export const useCalendarStore = defineStore('calendar', {
         this.overview = data.overview
         this.navCounts = data.nav_counts
         this.details = this.buildDetails(data)
+        this.error = null
+      } catch (error) {
+        // 保留上一次成功加载的数据，仅提示失败，避免日历被瞬时清空
+        if (token === this.loadToken) this.error = error?.message || '加载日程失败，请重试'
       } finally {
         if (token === this.loadToken) this.loading = false
       }
