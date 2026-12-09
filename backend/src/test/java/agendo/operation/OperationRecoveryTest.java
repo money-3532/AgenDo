@@ -1,6 +1,7 @@
 package agendo.operation;
 
 import agendo.asset.service.AssetService;
+import agendo.support.PhaseClock;
 import agendo.support.PhaseHttp;
 import agendo.support.PhaseTestContext;
 import agendo.user.service.UserSessionService;
@@ -12,6 +13,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import phasefixtures.OperationActionsFixture;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -23,6 +25,71 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OperationRecoveryTest {
+    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
+    static class CalendarClockFixture {
+        @org.springframework.context.annotation.Bean
+        @org.springframework.context.annotation.Primary
+        PhaseClock calendarUndoClock() {
+            return new PhaseClock();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ENTIRE_SERIES", "THIS_AND_FOLLOWING"})
+    void undoRestoresFutureRecurrenceAndKeepsOccurrencesThatStartedSincePreview(String scope) throws Exception {
+        try (var application = PhaseTestContext.emptyMySql().startWith(CalendarClockFixture.class,
+                "--agendo.session.ttl=P7D")) {
+            var clock = application.getBean(PhaseClock.class);
+            clock.set(Instant.parse("2027-01-03T04:00:00Z"));
+            var client = OperationConfirmationTest.client(application);
+            var series = client.json("POST", "/calendar/events", Map.of("title", "原每周例会", "date", "2027-01-04",
+                    "allDay", false, "startTime", "09:00", "endTime", "09:30",
+                    "recurrence", Map.of("type", "WEEKLY", "weekdays", List.of(1))));
+            assertEquals(201, series.status(), series.body().toString());
+            String occurrences = "/calendar/series/" + series.text("/seriesId") + "/occurrences/";
+            var exception = client.json("PATCH", occurrences + "3", Map.of("scope", "THIS",
+                    "revision", series.text("/revision"), "changes", Map.of("date", "2027-01-19", "title", "已提前调整")));
+            assertEquals(200, exception.status(), exception.body().toString());
+            var deleted = client.json("DELETE", occurrences + "5?scope=THIS&revision=" + exception.text("/revision"), null);
+            assertEquals(200, deleted.status(), deleted.body().toString());
+            var operation = executeOneStep(client, "CALENDAR_UPDATE", Map.of("seriesId", series.text("/seriesId"),
+                    "occurrenceNo", "1", "scope", scope, "revision", deleted.text("/revision"),
+                    "changes", Map.of("title", "改为每天", "recurrence", Map.of("type", "DAILY"))));
+            var completed = finished(client, operation);
+            assertEquals("SUCCEEDED", completed.text("/steps/0/status"), completed.body().toString());
+            assertEquals("2027-01-06", client.json("GET", occurrences + "3", null).text("/date"));
+            var preview = client.json("POST", operation + "/undo-preview", Map.of("revision", completed.text("/revision")));
+            assertEquals("CALENDAR_SERIES", preview.text("/steps/0/target/type"), preview.body().toString());
+            assertEquals("1", preview.text("/steps/0/occurrenceRanges/0/firstOccurrenceNo"));
+
+            clock.set(Instant.parse("2027-01-05T04:00:00Z"));
+            var stale = client.json("POST", operation + "/undo-confirm", Map.of("revision", preview.text("/revision"),
+                    "undoBatchId", preview.text("/undoBatchId"), "fingerprint", preview.text("/fingerprint")));
+            assertEquals(409, stale.status(), stale.body().toString());
+            assertEquals("UNDO_CONFLICT", stale.text("/code"));
+            var updated = client.json("POST", operation + "/undo-preview", Map.of("revision", preview.text("/revision")));
+            assertEquals("3", updated.text("/steps/0/occurrenceRanges/0/firstOccurrenceNo"), updated.body().toString());
+            assertEquals("1", updated.text("/steps/0/retainedOccurrenceRanges/0/firstOccurrenceNo"));
+            assertEquals("3", updated.text("/steps/0/retainedOccurrenceRanges/0/endOccurrenceNoExclusive"));
+            assertEquals(202, client.json("POST", operation + "/undo-confirm", Map.of("revision", updated.text("/revision"),
+                    "undoBatchId", updated.text("/undoBatchId"), "fingerprint", updated.text("/fingerprint"))).status());
+            var historical = client.json("GET", occurrences + "2", null);
+            assertEquals("2027-01-05", historical.text("/date"));
+            assertEquals("改为每天", historical.text("/title"));
+            assertEquals("DAILY", historical.text("/recurrence/type"));
+            var restoredException = client.json("GET", occurrences + "3", null);
+            assertEquals("2027-01-19", restoredException.text("/date"));
+            assertEquals("已提前调整", restoredException.text("/title"));
+            var restored = client.json("GET", occurrences + "4", null);
+            assertEquals("2027-01-25", restored.text("/date"));
+            assertEquals("原每周例会", restored.text("/title"));
+            assertEquals("WEEKLY", restored.text("/recurrence/type"));
+            assertEquals(404, client.json("GET", occurrences + "5", null).status());
+            assertEquals("2027-02-08", client.json("GET", occurrences + "6", null).text("/date"));
+            assertEquals("false", client.json("GET", operation, null).text("/undoAvailable"));
+        }
+    }
+
     @Test
     void undoKeepsIndependentSuccessWhenAReverseStepFails() throws Exception {
         try (var application = PhaseTestContext.emptyMySql().start()) {
@@ -346,6 +413,44 @@ class OperationRecoveryTest {
             }
             assertEquals("计划执行前", client.json("GET", item, null).text("/title"));
             assertEquals("false", client.json("GET", operation, null).text("/undoAvailable"));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"NOTE, NOTE", "TODO, TODO", "CALENDAR, CALENDAR_EVENT"})
+    void undoReversesCreateEditAndDeleteOfTheSameObject(String actionPrefix, String recycleType) throws Exception {
+        try (var application = PhaseTestContext.emptyMySql().start()) {
+            var client = OperationConfirmationTest.client(application);
+            var headers = new HashMap<>(client.headers());
+            headers.put("Idempotency-Key", UUID.randomUUID().toString());
+            var fields = "CALENDAR".equals(actionPrefix)
+                    ? Map.of("title", "原始标题", "date", "2027-03-10", "allDay", true)
+                    : Map.of("title", "原始标题");
+            var create = Map.of("stepId", "create", "action", actionPrefix + "_CREATE", "dependsOn", List.of(),
+                    "args", fields);
+            var edit = Map.of("stepId", "edit", "action", actionPrefix + "_UPDATE", "dependsOn", List.of("create"),
+                    "args", Map.of("id", Map.of("fromStep", "create", "output", "target"),
+                            "changes", Map.of("title", "修改后的标题")));
+            var delete = Map.of("stepId", "delete", "action", actionPrefix + "_DELETE", "dependsOn", List.of("edit"),
+                    "args", Map.of("id", Map.of("fromStep", "edit", "output", "target")));
+            var preview = client.http().raw("POST", "/operations", headers, Map.of("steps", List.of(create, edit, delete)));
+            assertEquals(201, preview.status(), preview.body().toString());
+            String operation = "/operations/" + preview.text("/id");
+            assertEquals(202, client.json("POST", operation + "/confirm", Map.of("revision", preview.text("/revision"),
+                    "planVersion", 1, "fingerprint", preview.text("/fingerprint"))).status());
+            var complete = finished(client, operation);
+            assertEquals("SUCCEEDED", complete.text("/steps/2/status"), complete.body().toString());
+            var undo = client.json("POST", operation + "/undo-preview", Map.of("revision", complete.text("/revision")));
+            assertEquals(List.of("delete", "edit", "create"),
+                    undo.body().path("steps").valueStream().map(step -> step.path("stepId").asString()).toList(),
+                    undo.body().toString());
+            var confirmation = Map.of("revision", undo.text("/revision"), "undoBatchId", undo.text("/undoBatchId"),
+                    "fingerprint", undo.text("/fingerprint"));
+            assertEquals(202, client.json("POST", operation + "/undo-confirm", confirmation).status());
+            assertEquals("false", client.json("GET", operation, null).text("/undoAvailable"));
+            var trash = client.json("GET", "/recycle-bin?type=" + recycleType, null);
+            assertEquals(1, trash.body().path("items").size(), trash.body().toString());
+            assertEquals("原始标题", trash.text("/items/0/title"), trash.body().toString());
         }
     }
 
@@ -795,6 +900,129 @@ class OperationRecoveryTest {
             assertEquals("SKIPPED", view.text("/steps/1/status"));
             assertEquals(List.of("claimed"), PhaseTestContext.jdbc(application)
                     .queryForList("SELECT title FROM todo ORDER BY title", String.class));
+        }
+    }
+
+    @Test
+    void interruptedUndoKeepsIndividualResultsAndRechecksOnlyUncommittedSteps(@TempDir Path directory) throws Exception {
+        var database = PhaseTestContext.emptyMySql();
+        Map<String, String> headers;
+        Map<String, String> confirmation;
+        String operation;
+        String committedNote;
+        String pendingNote;
+        try (var application = database.start()) {
+            var client = OperationConfirmationTest.client(application);
+            headers = client.headers();
+            var requestHeaders = new HashMap<>(headers);
+            requestHeaders.put("Idempotency-Key", UUID.randomUUID().toString());
+            var preview = client.http().raw("POST", "/operations", requestHeaders, Map.of("steps", List.of(
+                    Map.of("stepId", "earlier", "action", "NOTE_CREATE", "dependsOn", List.of(),
+                            "args", Map.of("title", "稍后撤销")),
+                    Map.of("stepId", "later", "action", "NOTE_CREATE", "dependsOn", List.of(),
+                            "args", Map.of("title", "先撤销")))));
+            assertEquals(201, preview.status(), preview.body().toString());
+            operation = "/operations/" + preview.text("/id");
+            assertEquals(202, client.json("POST", operation + "/confirm", Map.of("revision", preview.text("/revision"),
+                    "planVersion", 1, "fingerprint", preview.text("/fingerprint"))).status());
+            var complete = finished(client, operation);
+            pendingNote = "/notes/" + complete.text("/steps/0/output/target/id");
+            committedNote = "/notes/" + complete.text("/steps/1/output/target/id");
+            assertEquals(200, client.json("GET", pendingNote, null).status());
+            assertEquals(200, client.json("GET", committedNote, null).status());
+            var undo = client.json("POST", operation + "/undo-preview", Map.of("revision", complete.text("/revision")));
+            assertEquals(200, undo.status(), undo.body().toString());
+            confirmation = Map.of("revision", undo.text("/revision"), "undoBatchId", undo.text("/undoBatchId"),
+                    "fingerprint", undo.text("/fingerprint"));
+            PhaseTestContext.jdbc(application).execute("""
+                    CREATE TRIGGER pause_earlier_reversal BEFORE INSERT ON execution_receipt FOR EACH ROW
+                    BEGIN
+                        IF NEW.direction='REVERSE' AND NEW.step_no=1 THEN
+                            DO SLEEP(8);
+                        END IF;
+                    END
+                    """);
+        }
+        var requests = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (var child = database.fork(directory.resolve("interrupted-application.log"))) {
+            var response = requests.submit(() -> child.http().raw("POST", operation + "/undo-confirm", headers, confirmation));
+            var committed = child.http().raw("GET", committedNote, headers, null);
+            for (int attempt = 0; attempt < 100 && committed.status() != 404; attempt++) {
+                Thread.sleep(50);
+                committed = child.http().raw("GET", committedNote, headers, null);
+            }
+            assertEquals(404, committed.status(), committed.body().toString());
+            assertEquals(200, child.http().raw("GET", pendingNote, headers, null).status());
+            var whileRunning = child.http().raw("GET", operation, headers, null);
+            assertEquals("SUCCEEDED", whileRunning.text("/undoBatches/0/steps/0/status"));
+            assertEquals("UNKNOWN", whileRunning.text("/undoBatches/0/steps/1/evidence"));
+            assertTrue(!response.isDone(), "确认请求尚未返回");
+        } finally {
+            requests.shutdownNow();
+        }
+        try (var application = database.start()) {
+            var http = new PhaseHttp(application);
+            var view = http.raw("GET", operation, headers, null);
+            assertEquals("later", view.text("/undoBatches/0/steps/0/stepId"), view.body().toString());
+            assertEquals("SUCCEEDED", view.text("/undoBatches/0/steps/0/status"));
+            assertEquals("COMMITTED", view.text("/undoBatches/0/steps/0/evidence"));
+            assertEquals("earlier", view.text("/undoBatches/0/steps/1/stepId"));
+            assertEquals("SKIPPED", view.text("/undoBatches/0/steps/1/status"));
+            assertEquals("NOT_COMMITTED", view.text("/undoBatches/0/steps/1/evidence"));
+            assertEquals(202, http.raw("POST", operation + "/undo-confirm", headers, confirmation).status());
+            assertEquals(200, http.raw("GET", pendingNote, headers, null).status());
+            assertEquals(view.body(), http.raw("GET", operation, headers, null).body());
+            PhaseTestContext.jdbc(application).execute("DROP TRIGGER pause_earlier_reversal");
+            var remaining = http.raw("POST", operation + "/undo-preview", headers, Map.of("revision", view.text("/revision")));
+            assertEquals(1, remaining.body().path("steps").size(), remaining.body().toString());
+            assertEquals("earlier", remaining.text("/steps/0/stepId"));
+            assertEquals(202, http.raw("POST", operation + "/undo-confirm", headers, Map.of(
+                    "revision", remaining.text("/revision"), "undoBatchId", remaining.text("/undoBatchId"),
+                    "fingerprint", remaining.text("/fingerprint"))).status());
+            assertEquals(404, http.raw("GET", pendingNote, headers, null).status());
+            var retried = http.raw("GET", operation, headers, null);
+            assertEquals(view.body().at("/undoBatches/0"), retried.body().at("/undoBatches/0"));
+            assertEquals("SUCCEEDED", retried.text("/undoBatches/1/steps/0/status"));
+        }
+    }
+
+    @Test
+    void migrationPreservesCommittedUndoEvidenceFromExistingPlans() throws Exception {
+        var database = PhaseTestContext.emptyMySql();
+        Map<String, String> headers;
+        String operation;
+        try (var legacy = database.startAtSchema("0601")) {
+            var client = OperationConfirmationTest.client(legacy);
+            headers = client.headers();
+            operation = executeOneStep(client, "NOTE_CREATE", Map.of("title", "升级前已撤销"));
+            String id = operation.substring("/operations/".length());
+            var jdbc = PhaseTestContext.jdbc(legacy);
+            String phase = null;
+            for (int attempt = 0; attempt < 60 && !"FINISHED".equals(phase); attempt++) {
+                phase = jdbc.queryForObject("SELECT phase FROM operation WHERE id=UUID_TO_BIN(?)", String.class, id);
+                if (!"FINISHED".equals(phase)) Thread.sleep(50);
+            }
+            assertEquals("FINISHED", phase);
+            var item = jdbc.queryForObject("""
+                    SELECT JSON_UNQUOTE(JSON_EXTRACT(result_data,'$.id')) FROM execution_receipt
+                    WHERE operation_id=UUID_TO_BIN(?) AND direction='FORWARD' AND step_no=1
+                    """, String.class, id);
+            assertEquals(200, client.json("DELETE", "/notes/" + item + "?revision=1", null).status());
+            assertEquals(1, jdbc.update("""
+                    INSERT INTO execution_receipt(user_id,operation_id,plan_version,step_no,direction,
+                      confirmation_batch,reverse_instruction,parameter_fingerprint,committed_at,result_data)
+                    SELECT user_id,operation_id,plan_version,step_no,'REVERSE',1,UNHEX(SHA2('change',256)),
+                      parameter_fingerprint,UTC_TIMESTAMP(3),JSON_OBJECT('revision','2')
+                    FROM execution_receipt WHERE operation_id=UUID_TO_BIN(?) AND direction='FORWARD'
+                    """, id));
+        }
+        try (var upgraded = database.start()) {
+            var result = new PhaseHttp(upgraded).raw("GET", operation, headers, null);
+            assertEquals(200, result.status(), result.body().toString());
+            assertEquals("1", result.text("/undoBatches/0/undoBatchId"));
+            assertEquals("change", result.text("/undoBatches/0/steps/0/stepId"));
+            assertEquals("SUCCEEDED", result.text("/undoBatches/0/steps/0/status"));
+            assertEquals("COMMITTED", result.text("/undoBatches/0/steps/0/evidence"));
         }
     }
 

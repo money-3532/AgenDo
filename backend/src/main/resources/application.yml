@@ -30,6 +30,9 @@ server:
     include-message: never
     include-stacktrace: never
 agendo:
+  rag:
+    python: ${AGENDO_RAG_PYTHON:}
+    worker: ${AGENDO_RAG_WORKER:backend/rag/java_search.py}
   account:
     registration-enabled: ${AGENDO_REGISTRATION_ENABLED:false}
     verification-secret: ${AGENDO_VERIFICATION_SECRET:}

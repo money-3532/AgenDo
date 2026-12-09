@@ -144,7 +144,7 @@ public class CalendarScopeService {
         return PosId.fromJdbc(revision.toJdbc().add(BigDecimal.ONE));
     }
 
-    private long firstFuture(List<RecurrenceService.Segment> segments, Instant now) {
+    long firstFuture(List<RecurrenceService.Segment> segments, Instant now) {
         var local = now.atOffset(BUSINESS_ZONE);
         for (var segment : segments) {
             var fields = segment.fields();

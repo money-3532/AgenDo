@@ -61,8 +61,8 @@ final class IntegrationContractCheck implements ApplicationRunner {
                         .getContentAsString(StandardCharsets.UTF_8).split("\\R"))
                 .filter(line -> !line.isBlank())
                 .collect(Collectors.toSet());
-        if (!actual.equals(expected)) {
-            throw new IllegalStateException("API v1 route mappings do not match the published route list");
+        if (expected.size() != 55 || !actual.equals(expected)) {
+            throw new IllegalStateException("API v1 route mappings do not match the 55 operations in OpenAPI");
         }
     }
 }

@@ -28,11 +28,35 @@ public class OperationRestartReconciliation {
 
     @EventListener(ApplicationReadyEvent.class)
     public void settleInterruptedPlans() {
+        settleInterruptedUndo();
         var operations = jdbc.query("""
                 SELECT BIN_TO_UUID(id) AS id,user_id FROM operation WHERE phase IN ('RUNNING','RECONCILING')
                 """, (row, index) -> new Interrupted(row.getString("id"), PosId.fromJdbc(row.getBigDecimal("user_id"))));
         for (var operation : operations) {
             transactions.executeWithoutResult(status -> settle(operation));
+        }
+    }
+
+    private void settleInterruptedUndo() {
+        var users = jdbc.queryForList("""
+                SELECT DISTINCT o.user_id FROM operation o JOIN operation_undo_step s ON s.operation_id=o.id
+                LEFT JOIN execution_receipt r ON r.operation_id=s.operation_id AND r.plan_version=s.plan_version
+                  AND r.step_no=s.step_no AND r.direction='REVERSE' AND r.confirmation_batch=s.undo_batch
+                  AND r.committed_at IS NOT NULL
+                WHERE s.state='PENDING' AND r.id IS NULL
+                """, BigDecimal.class);
+        for (var user : users) {
+            transactions.executeWithoutResult(status -> {
+                jdbc.queryForObject("SELECT id FROM user_account WHERE id=? FOR UPDATE", BigDecimal.class, user);
+                jdbc.update("""
+                        UPDATE operation_undo_step s JOIN operation o ON o.id=s.operation_id
+                        LEFT JOIN execution_receipt r ON r.operation_id=s.operation_id AND r.plan_version=s.plan_version
+                          AND r.step_no=s.step_no AND r.direction='REVERSE' AND r.confirmation_batch=s.undo_batch
+                          AND r.committed_at IS NOT NULL
+                        SET s.state='SKIPPED',s.reason_code='PROCESS_RESTART'
+                        WHERE o.user_id=? AND s.state='PENDING' AND r.id IS NULL
+                        """, user);
+            });
         }
     }
 
