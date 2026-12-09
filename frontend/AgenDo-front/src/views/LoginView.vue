@@ -1,29 +1,81 @@
 <script setup>
-import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import lottie from 'lottie-web/build/player/lottie_light'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import BrandLogo from '@/components/ui/BrandLogo.vue'
 import { login } from '@/api'
+import { accountCapabilities } from '@/api/accounts'
+import AccountVerificationForm from '@/components/AccountVerificationForm.vue'
+import { useWorkspaceStore } from '@/stores/workspace'
 
+const ws = useWorkspaceStore()
 const router = useRouter()
-const email = ref('')
+const route = useRoute()
+const identifier = ref('')
+const method = ref('username')
 const password = ref('')
 const showPassword = ref(false)
-const remember = ref(true)
 const loading = ref(false)
 const error = ref('')
+const notice = ref('')
+const capabilities = ref({ registration: false, email: false, phone: false })
+const heroAnimRef = ref(null)
+let heroAnim = null
+const mode = computed(() =>
+  route.name === 'register' ? 'REGISTER' : route.name === 'reset-password' ? 'RESET' : '',
+)
+const labels = { username: '用户名', email: '邮箱', phone: '手机号' }
+const canVerify = computed(() => capabilities.value.email || capabilities.value.phone)
 
-const metrics = [
-  { value: '20,000+', label: '企业客户' },
-  { value: '99.9%', label: '服务可用性' },
-  { value: '150+', label: '国家和地区' },
-]
+onMounted(async () => {
+  try {
+    capabilities.value = await accountCapabilities()
+  } catch {
+    /* Older backends still support login. */
+  }
+})
+
+// 动画数据体积较大，按需加载，避免拖慢其他页面首屏
+onMounted(async () => {
+  const { default: animationData } = await import('@/assets/login-hero.json')
+  if (!heroAnimRef.value) return
+  heroAnim = lottie.loadAnimation({
+    container: heroAnimRef.value,
+    renderer: 'svg',
+    loop: true,
+    autoplay: true,
+    animationData,
+  })
+})
+
+onBeforeUnmount(() => {
+  heroAnim?.destroy()
+  heroAnim = null
+})
+
+async function completed(account) {
+  notice.value = account ? '账号已注册，请登录。' : '密码已重设，请使用新密码登录。'
+  identifier.value = account?.username ?? ''
+  method.value = 'username'
+  password.value = ''
+  await router.replace({ name: 'login', query: { redirect: route.query.redirect } })
+}
 
 const submit = async () => {
   error.value = ''
   loading.value = true
   try {
-    await login({ email: email.value, password: password.value })
-    router.push('/')
+    const { user } = await login({
+      identifier: identifier.value,
+      method: method.value,
+      password: password.value,
+    })
+    ws.setAuth({ user })
+    const redirect = route.query.redirect
+    await router.replace(
+      typeof redirect === 'string' && /^\/(?![/\\])/.test(redirect) ? redirect : '/',
+    )
   } catch (err) {
     error.value = err.message || '登录失败，请稍后重试'
   } finally {
@@ -35,10 +87,10 @@ const submit = async () => {
 <template>
   <div class="login">
     <section class="login__hero">
+      <div ref="heroAnimRef" class="hero__anim" aria-hidden="true"></div>
+
       <div class="hero__brand">
-        <span class="hero__logo">
-          <AppIcon name="box" :size="18" />
-        </span>
+        <BrandLogo :size="64" />
         <span class="hero__name">AgenDo</span>
       </div>
 
@@ -47,16 +99,25 @@ const submit = async () => {
         <p class="hero__desc">一站式项目管理与团队协作平台，帮助 20000+ 企业提升交付效率。</p>
       </div>
 
-      <ul class="hero__metrics">
-        <li v-for="item in metrics" :key="item.label" class="metric">
-          <span class="metric__value">{{ item.value }}</span>
-          <span class="metric__label">{{ item.label }}</span>
-        </li>
-      </ul>
     </section>
 
     <section class="login__panel">
-      <form class="login-form" @submit.prevent="submit">
+      <div v-if="mode" class="login-form">
+        <h2 class="login-form__title">{{ mode === 'REGISTER' ? '注册账号' : '找回密码' }}</h2>
+        <p v-if="mode === 'REGISTER' && !capabilities.registration" role="status">暂未开放注册。</p>
+        <AccountVerificationForm
+          v-else
+          :key="mode"
+          :purpose="mode"
+          :email-available="capabilities.email"
+          :phone-available="capabilities.phone"
+          @complete="completed"
+        />
+        <router-link class="login-form__link" :to="{ name: 'login', query: route.query }"
+          >返回登录</router-link
+        >
+      </div>
+      <form v-else class="login-form" @submit.prevent="submit">
         <header class="login-form__head">
           <h2 class="login-form__title">欢迎回来</h2>
           <p class="login-form__subtitle">登录你的账户，继续今天的工作</p>
@@ -64,10 +125,25 @@ const submit = async () => {
 
         <div class="login-form__fields">
           <label class="field">
-            <span class="field__label">工作邮箱</span>
+            <span class="field__label">登录方式</span>
+            <span class="field__select">
+              <select v-model="method" class="field__select-input" @change="identifier = ''">
+                <option v-for="(label, key) in labels" :key="key" :value="key">{{ label }}</option>
+              </select>
+              <AppIcon name="chevron-down" :size="14" class="field__select-arrow" />
+            </span>
+          </label>
+          <label class="field">
+            <span class="field__label">{{ labels[method] }}</span>
             <span class="field__control">
               <AppIcon name="mail" :size="15" />
-              <input v-model="email" type="email" placeholder="name@company.com" autocomplete="email" />
+              <input
+                v-model="identifier"
+                :type="method === 'email' ? 'email' : method === 'phone' ? 'tel' : 'text'"
+                :placeholder="method === 'username' ? '请输入登录名' : '请输入' + labels[method]"
+                autocomplete="username"
+                required
+              />
             </span>
           </label>
 
@@ -81,44 +157,37 @@ const submit = async () => {
                 placeholder="请输入密码"
                 autocomplete="current-password"
               />
-              <button class="field__eye" type="button" aria-label="切换密码可见" @click="showPassword = !showPassword">
+              <button
+                class="field__eye"
+                type="button"
+                aria-label="切换密码可见"
+                @click="showPassword = !showPassword"
+              >
                 <AppIcon name="eye" :size="15" />
               </button>
             </span>
           </label>
         </div>
 
-        <div class="login-form__row">
-          <button class="remember" type="button" @click="remember = !remember">
-            <span class="remember__box" :class="{ 'remember__box--checked': remember }">
-              <AppIcon v-if="remember" name="check" :size="10" :stroke-width="2.6" />
-            </span>
-            记住我
-          </button>
-          <a class="login-form__link" href="#" @click.prevent>忘记密码？</a>
+        <div v-if="canVerify" class="login-form__row">
+          <router-link class="login-form__link" :to="{ name: 'reset-password', query: route.query }"
+            >忘记密码？</router-link
+          >
         </div>
 
         <p v-if="error" class="login-form__error">{{ error }}</p>
+        <p v-if="notice" role="status">{{ notice }}</p>
 
         <button class="login-form__submit" type="submit" :disabled="loading">
           {{ loading ? '登录中…' : '登录' }}
         </button>
 
-        <div class="login-form__divider">或使用以下方式登录</div>
-
-        <div class="login-form__third">
-          <button class="third" type="button">
-            <AppIcon name="smartphone" :size="15" />
-            手机号登录
-          </button>
-          <button class="third" type="button">
-            <AppIcon name="message-circle" :size="15" />
-            微信登录
-          </button>
-        </div>
-
-        <p class="login-form__signup">
-          还没有账户？<a class="login-form__signup-link" href="#" @click.prevent>免费注册</a>
+        <p v-if="capabilities.registration && canVerify" class="login-form__signup">
+          还没有账户？<router-link
+            class="login-form__signup-link"
+            :to="{ name: 'register', query: route.query }"
+            >注册账号</router-link
+          >
         </p>
       </form>
     </section>
@@ -141,7 +210,12 @@ const submit = async () => {
   min-width: 0;
   padding: var(--space-64) var(--space-80);
   overflow: hidden;
-  background: linear-gradient(160deg, #e9f1fb 0%, #dce7f3 52%, #d4e0f0 100%);
+  background: linear-gradient(
+    160deg,
+    var(--color-login-gradient-1) 0%,
+    var(--color-login-gradient-2) 52%,
+    var(--color-login-gradient-3) 100%
+  );
 }
 
 .hero__brand {
@@ -150,19 +224,26 @@ const submit = async () => {
   gap: var(--space-12);
 }
 
-.hero__logo {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-8);
-  background: var(--color-brand);
-  color: var(--color-text-inverse);
+/* 左半边背景动画：铺在文字下层，靠右居中展开 */
+.hero__anim {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  z-index: 0;
+  width: 70%;
+  max-width: 660px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.hero__brand,
+.hero__content {
+  position: relative;
+  z-index: 1;
 }
 
 .hero__name {
-  font-size: var(--font-size-21);
+  font-size: var(--font-size-26);
   font-weight: var(--font-weight-bold);
   color: var(--color-text-primary);
 }
@@ -173,43 +254,20 @@ const submit = async () => {
   flex-direction: column;
   justify-content: center;
   gap: var(--space-20);
-  max-width: 620px;
+  max-width: 48%;
 }
 
 .hero__slogan {
   font-size: var(--font-size-40);
   font-weight: var(--font-weight-bold);
   line-height: var(--line-height-slogan);
-  color: var(--color-brand-navy);
+  color: var(--color-text-primary);
 }
 
 .hero__desc {
   font-size: var(--font-size-13);
   line-height: var(--line-height-subtitle);
-  color: #6e7f92;
-}
-
-.hero__metrics {
-  display: flex;
-  gap: var(--space-52);
-}
-
-.metric {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-}
-
-.metric__value {
-  font-size: var(--font-size-26);
-  font-weight: var(--font-weight-bold);
-  line-height: 1.2;
-  color: var(--color-brand-navy);
-}
-
-.metric__label {
-  font-size: var(--font-size-12);
-  color: #7d8a9b;
+  color: var(--color-text-secondary);
 }
 
 .login__panel {
@@ -264,6 +322,56 @@ const submit = async () => {
 .field__label {
   font-size: var(--font-size-11);
   color: var(--color-text-secondary);
+}
+
+/* 登录方式下拉：去掉原生外观，统一为与输入框一致的描边样式 */
+.field__select {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 46px;
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius-10);
+  background: var(--color-bg-input);
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.field__select:hover {
+  border-color: var(--color-border-selected);
+}
+
+.field__select:focus-within {
+  border-color: var(--color-brand);
+  background: var(--color-bg-card);
+}
+
+.field__select-input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 100%;
+  padding: 0 var(--space-32) 0 var(--space-14);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  font-size: var(--font-size-13);
+  color: var(--color-text-primary);
+  cursor: pointer;
+  outline: none;
+}
+
+.field__select-input option {
+  background: var(--color-bg-card);
+  color: var(--color-text-primary);
+}
+
+.field__select-arrow {
+  position: absolute;
+  right: var(--space-14);
+  color: var(--color-text-secondary);
+  pointer-events: none;
 }
 
 .field__control {

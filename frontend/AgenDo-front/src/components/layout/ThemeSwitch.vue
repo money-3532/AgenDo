@@ -1,8 +1,6 @@
 <script setup>
-import { ref } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-
-const theme = ref('light')
+import { theme, setTheme } from '@/utils/theme'
 </script>
 
 <template>
@@ -11,7 +9,7 @@ const theme = ref('light')
       class="theme-switch__option"
       :class="{ 'theme-switch__option--active': theme === 'light' }"
       type="button"
-      @click="theme = 'light'"
+      @click="setTheme('light')"
     >
       <AppIcon name="sun" :size="14" />
       <span>浅色</span>
@@ -20,7 +18,7 @@ const theme = ref('light')
       class="theme-switch__option"
       :class="{ 'theme-switch__option--active': theme === 'dark' }"
       type="button"
-      @click="theme = 'dark'"
+      @click="setTheme('dark')"
     >
       <AppIcon name="moon" :size="14" />
       <span>深色</span>

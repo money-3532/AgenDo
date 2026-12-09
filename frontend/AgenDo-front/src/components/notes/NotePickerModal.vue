@@ -2,7 +2,6 @@
 import { computed, ref, watch } from 'vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import { tagStyle } from '@/utils/tags'
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -62,16 +61,6 @@ const pick = (note) => {
             </span>
             <span class="pick-row__text">
               <span class="pick-row__title">{{ note.title }}</span>
-              <span v-if="note.tags && note.tags.length" class="pick-row__tags">
-                <span
-                  v-for="tag in note.tags"
-                  :key="tag.id"
-                  class="pick-row__tag"
-                  :style="tagStyle(tag)"
-                >
-                  {{ tag.name }}
-                </span>
-              </span>
             </span>
             <AppIcon v-if="selected?.id === note.id" name="check" :size="12" class="pick-row__check" />
           </button>
@@ -181,8 +170,8 @@ const pick = (note) => {
   height: 24px;
   flex-shrink: 0;
   border-radius: var(--radius-6);
-  background: var(--color-tag-purple-bg);
-  color: var(--color-tag-purple-text);
+  background: var(--color-tag-amber-bg);
+  color: var(--color-tag-amber-text);
 }
 
 .pick-row__text {
@@ -199,19 +188,6 @@ const pick = (note) => {
   color: var(--color-text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.pick-row__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-4);
-}
-
-.pick-row__tag {
-  padding: 1px 6px;
-  border-radius: 3px;
-  font-size: 9px;
-  line-height: 1;
 }
 
 .pick-row__check {
@@ -249,7 +225,7 @@ const pick = (note) => {
 }
 
 .button--primary:hover:not(:disabled) {
-  background: #4c6d90;
+  background: var(--color-brand-hover);
 }
 
 .button--primary:disabled {

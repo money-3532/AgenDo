@@ -1,56 +1,83 @@
 <script setup>
 import { ref, watch } from 'vue'
 import AppModal from '@/components/ui/AppModal.vue'
-import AppIcon from '@/components/ui/AppIcon.vue'
-import { TODAY_KEY, formatDateCN } from '@/utils/date'
+import { createEntry } from '@/api/entries'
+import { TODAY_KEY } from '@/utils/date'
 
-const props = defineProps({
-  visible: { type: Boolean, default: false },
-  entry: { type: Object, default: null },
-})
-const emit = defineEmits(['close', 'import', 'remove'])
-
+const props = defineProps({ visible: Boolean, entry: Object })
+const emit = defineEmits(['close', 'saved'])
 const date = ref(TODAY_KEY)
-
-watch(
-  () => props.visible,
-  (visible) => {
-    if (visible) date.value = TODAY_KEY
-  },
-)
-
-const existingDates = () => (props.entry?.imported_dates || []).slice().sort()
-
-const confirm = () => {
-  if (!date.value) return
-  emit('import', date.value)
+const rows = ref([])
+const busy = ref(false)
+watch(() => props.visible, (visible) => {
+  if (!visible) return
+  date.value = TODAY_KEY
+  rows.value = []
+})
+function addDate() {
+  if (!date.value || rows.value.some(row => row.date === date.value)) return
+  rows.value.push({ date: date.value, title: props.entry.title, key: crypto.randomUUID() })
+}
+async function save() {
+  if (busy.value || !props.entry) return
+  if (!rows.value.length) addDate()
+  busy.value = true
+  const [type, id] = props.entry.id.split(':')
+  let saved = false
+  try {
+    for (const row of rows.value) {
+      if (row.saved) continue
+      const title = row.sentTitle ?? row.title.trim()
+      if (!title) {
+        row.error = '请填写日程标题'
+        continue
+      }
+      row.sentTitle = title
+      row.error = ''
+      try {
+        await createEntry({
+          type: 'event', title, key: row.key, links: [{ type: type === 'todo' ? 'TODO' : 'NOTE', id }],
+          detail: { start_at: row.date, is_all_day: true, recurrence: null, reminder: { type: 'NONE' } },
+        })
+        row.saved = true
+        saved = true
+      } catch (error) {
+        row.error = error.message
+        if (error.status && error.status < 500 && error.code !== 'RESULT_PENDING') {
+          row.sentTitle = undefined
+          row.key = crypto.randomUUID()
+        }
+        if (error.status === 401) break
+      }
+    }
+  } finally {
+    if (saved) emit('saved')
+    busy.value = false
+  }
 }
 </script>
 
 <template>
-  <AppModal v-if="visible" title="导入到日程" width="320px" @close="$emit('close')">
+  <AppModal v-if="visible" title="安排到日历" width="420px" @close="!busy && $emit('close')">
     <div class="importer">
-      <p class="importer__title">「{{ entry?.title || '条目' }}」</p>
-
+      <p class="importer__title">{{ entry?.title }}</p>
       <div class="importer__row">
-        <span class="importer__label">导入到</span>
-        <input v-model="date" class="importer__date" type="date" />
-        <button class="button button--primary" type="button" :disabled="!date" @click="confirm">导入</button>
+        <input v-model="date" class="importer__date" type="date" aria-label="安排日期" :disabled="busy" />
+        <button class="button button--ghost" type="button" :disabled="busy || !date" @click="addDate">添加日期</button>
       </div>
-
-      <div v-if="existingDates().length" class="importer__existing">
-        <span class="importer__existing-label">已导入到</span>
-        <span v-for="d in existingDates()" :key="d" class="importer__chip">
-          {{ formatDateCN(d) }}
-          <button class="importer__chip-x" type="button" :aria-label="`移除 ${formatDateCN(d)}`" @click="$emit('remove', d)">
-            <AppIcon name="x" :size="10" />
-          </button>
-        </span>
+      <div v-for="row in rows" :key="row.date">
+        <div class="importer__row">
+          <span>{{ row.date }}</span>
+          <input v-model="row.title" class="importer__date" type="text" aria-label="日程标题" maxlength="200" :disabled="busy || !!row.sentTitle" />
+          <span v-if="row.saved">已安排</span>
+          <button v-else-if="!row.sentTitle" class="button button--ghost" type="button" :disabled="busy" @click="rows = rows.filter(item => item !== row)">移除</button>
+        </div>
+        <p v-if="row.error" role="alert">{{ row.error }}</p>
       </div>
     </div>
-
     <template #footer>
-      <button class="button button--ghost" type="button" @click="$emit('close')">关闭</button>
+      <button class="button button--ghost" type="button" :disabled="busy" @click="$emit('close')">关闭</button>
+      <button class="button button--primary" type="button" :disabled="busy || rows.length > 0 && rows.every(row => row.saved)" @click="save">安排到日历</button>
     </template>
   </AppModal>
 </template>
@@ -160,7 +187,7 @@ const confirm = () => {
 }
 
 .button--primary:hover:not(:disabled) {
-  background: #4c6d90;
+  background: var(--color-brand-hover);
 }
 
 .button--primary:disabled {

@@ -7,6 +7,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "dev:worker": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "deploy:dry": "wrangler deploy --dry-run --outdir .wrangler/tmp/dry",
     "test:unit": "vitest",
     "test:e2e": "playwright test",
     "lint": "run-s \"lint:*\"",
@@ -40,7 +43,8 @@
     "vite": "^8.2.2",
     "vite-plugin-vue-devtools": "^8.2.1",
     "vitest": "^4.1.11",
-    "vue-eslint-parser": "^10.4.1"
+    "vue-eslint-parser": "^10.4.1",
+    "wrangler": "^4.169.0"
   },
   "engines": {
     "node": "^22.18.0 || >=24.12.0"

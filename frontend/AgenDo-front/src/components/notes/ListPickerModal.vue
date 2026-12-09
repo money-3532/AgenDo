@@ -7,11 +7,22 @@ const props = defineProps({
   picker: { type: Object, default: () => ({ visible: false, tasks: [] }) },
   lists: { type: Array, default: () => [] },
   counts: { type: Object, default: () => ({}) },
+  importing: Boolean,
 })
 const emit = defineEmits(['close', 'confirm'])
 
 const keyword = ref('')
 const selectedId = ref('list-work')
+
+function requestClose() {
+  if (props.importing) return
+  emit('close')
+}
+
+function confirm() {
+  if (props.importing) return
+  emit('confirm', selectedId.value)
+}
 
 watch(
   () => props.picker.visible,
@@ -37,7 +48,7 @@ const taskCount = computed(() => props.picker.tasks?.length || 0)
     title="选择待办清单"
     :subtitle="picker.noteTitle ? `把「${picker.noteTitle}」中的 ${taskCount} 个任务导入到清单` : `导入 ${taskCount} 个任务`"
     width="420px"
-    @close="$emit('close')"
+    @close="requestClose"
   >
     <label class="search">
       <AppIcon name="search" :size="14" />
@@ -69,13 +80,13 @@ const taskCount = computed(() => props.picker.tasks?.length || 0)
 
     <div class="summary">
       <AppIcon name="import" :size="14" />
-      <span>导入后会生成待办条目，并保留与笔记的关联</span>
+      <span>{{ picker.noteId ? '导入后会生成待办条目，并保留与笔记的关联' : '导入后会生成待办条目' }}</span>
     </div>
 
     <template #footer>
-      <button class="button button--ghost" type="button" @click="$emit('close')">取消</button>
-      <button class="button button--primary" type="button" @click="$emit('confirm', selectedId)">
-        导入到「{{ lists.find((item) => item.id === selectedId)?.name || '清单' }}」
+      <button class="button button--ghost" type="button" :disabled="importing" @click="requestClose">取消</button>
+      <button class="button button--primary" type="button" :disabled="importing" @click="confirm">
+        {{ importing ? '导入中…' : `导入到「${lists.find((item) => item.id === selectedId)?.name || '清单'}」` }}
       </button>
     </template>
   </AppModal>
@@ -201,6 +212,11 @@ const taskCount = computed(() => props.picker.tasks?.length || 0)
   font-size: var(--font-size-12);
 }
 
+.button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .button--ghost {
   border: 1px solid var(--color-border);
   color: var(--color-text-secondary);
@@ -217,6 +233,6 @@ const taskCount = computed(() => props.picker.tasks?.length || 0)
 }
 
 .button--primary:hover {
-  background: #4c6d90;
+  background: var(--color-brand-hover);
 }
 </style>

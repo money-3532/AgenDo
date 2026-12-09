@@ -23,18 +23,14 @@ const onWheel = (event) => {
   node.scrollTop += event.deltaY * step
 }
 
-/** 格子底部进度条颜色跟随第一个条目的标签 / 类型 */
+/** 格子底部进度条颜色跟随第一个条目的类型 */
 const progressColor = computed(() => {
   const first = props.entries[0]
   if (!first) return 'var(--color-progress-fill)'
-  const tag = props.details[first.id]?.tags?.[0]
-  if (tag) return tag.color
   if (first.type === 'note') return 'var(--color-tag-amber-text)'
   if (first.type === 'todo') return 'var(--color-brand)'
   return 'var(--color-text-link)'
 })
-
-const tagOf = (entry) => props.details[entry.id]?.tags?.[0] || null
 </script>
 
 <template>
@@ -64,7 +60,6 @@ const tagOf = (entry) => props.details[entry.id]?.tags?.[0] || null
           v-if="entry.type === 'event'"
           :entry="entry"
           :detail="details[entry.id]"
-          :tag="tagOf(entry)"
           @select="$emit('select', $event)"
           @hover="(_, event) => $emit('hover', entry, event)"
           @leave="$emit('leave')"

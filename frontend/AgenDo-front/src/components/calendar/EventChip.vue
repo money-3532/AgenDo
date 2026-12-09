@@ -1,24 +1,20 @@
 <script setup>
 import { computed } from 'vue'
 import { formatTime } from '@/utils/date'
-import { tagStyle } from '@/utils/tags'
 
 const props = defineProps({
   entry: { type: Object, required: true },
   detail: { type: Object, default: null },
-  tag: { type: Object, default: null },
 })
 defineEmits(['select', 'hover', 'leave'])
 
 const time = computed(() => formatTime(props.detail?.start_at))
-const chipStyle = computed(() => (props.tag ? tagStyle(props.tag) : null))
 </script>
 
 <template>
   <button
     class="event-chip"
     type="button"
-    :style="chipStyle"
     :title="entry.title"
     @click.stop="$emit('select', entry.id)"
     @mouseenter="$emit('hover', entry, $event)"

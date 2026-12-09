@@ -49,6 +49,7 @@
 
   /* 品牌 */
   --color-brand: #55789e;
+  --color-brand-hover: #4c6d90;
   --color-brand-nav: #55788e;
   --color-brand-login: #5578a0;
   --color-brand-navy: #294261;
@@ -89,6 +90,12 @@
   --color-step-pending-bg: #fffcf6;
   --color-step-pending-border: #e9d6af;
   --color-chip-neutral-bg: #f1f4f8;
+  --color-danger-text: #b45454;
+
+  /* 登录页渐变 */
+  --color-login-gradient-1: #e9f1fb;
+  --color-login-gradient-2: #dce7f3;
+  --color-login-gradient-3: #d4e0f0;
 
   /* 间距 */
   --space-1: 1px;
@@ -149,4 +156,87 @@
   --shadow-drawer: -8px 0 24px rgba(39, 59, 84, 0.082);
   --shadow-hover: 0 8px 20px -2px rgba(38, 61, 89, 0.16);
   --shadow-ai: 0 8px 22px rgba(15, 41, 69, 0.12);
+}
+
+/* 深色模式：仅覆盖颜色与阴影，尺寸和间距沿用 :root */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* 基础色 */
+  --color-bg-page: #1e2530;
+  --color-bg-sidebar: #252d3a;
+  --color-bg-card: #252d3a;
+  --color-bg-cell: #212833;
+  --color-bg-input: #2a3341;
+  --color-bg-weekend: #1f2632;
+  --color-bg-hover: #2e3847;
+  --color-bg-active: #2e3847;
+  --color-bg-today: #2a3442;
+
+  --color-border: #3b4758;
+  --color-border-input: #3b4758;
+  --color-border-today: #6b8bab;
+  --color-border-selected: #6b8bab;
+
+  --color-text-primary: #e6ebf2;
+  --color-text-secondary: #9fb0c3;
+  --color-text-muted: #6f7f95;
+  --color-text-strong: #e6ebf2;
+  --color-text-link: #8fb0cf;
+  --color-text-inverse: #ffffff;
+
+  /* 品牌 */
+  --color-brand: #6b8bab;
+  --color-brand-hover: #7a99b8;
+  --color-brand-nav: #6b8bab;
+  --color-brand-login: #6b8bab;
+  --color-brand-navy: #294261;
+  --color-brand-gradient-start: #6b8bab;
+  --color-brand-gradient-end: #294261;
+
+  /* 标签色 */
+  --color-tag-blue-text: #8fb0cf;
+  --color-tag-blue-bg: #2b3644;
+  --color-tag-green-text: #489b7b;
+  --color-tag-green-bg: #24332e;
+  --color-tag-amber-text: #b09252;
+  --color-tag-amber-bg: #332e24;
+  --color-tag-purple-text: #b0a1c9;
+  --color-tag-purple-bg: #2f2a3a;
+  --color-tag-neutral-text: #9fb0c3;
+  --color-tag-neutral-bg: #2a323f;
+
+  /* 进度 */
+  --color-progress-track: #2e3847;
+  --color-progress-fill: #6b8bab;
+  --color-progress-fill-late: #3b4758;
+  --color-progress-summary-track: #2e3847;
+  --color-progress-summary-fill: #6b8bab;
+
+  /* 功能色 */
+  --color-ai-dot: #4fb6ff;
+  --color-ai-button-bg: #2e3847;
+  --color-ai-button-text: #a8c0d8;
+  --color-overview-bg: #252d3a;
+  --color-view-switch-bg: #2e3847;
+  --color-nav-active-bg: #2e3847;
+  --color-nav-active-bg-collapsed: #2e3847;
+  --color-theme-switch-bg: #2e3847;
+  --color-mask: rgba(0, 0, 0, 0.5);
+  --color-queued-dot: #4d596b;
+  --color-queued-text: #c8d2e0;
+  --color-step-pending-bg: #2f2e23;
+  --color-step-pending-border: #4f4a36;
+  --color-chip-neutral-bg: #2a323f;
+  --color-danger-text: #d98a8a;
+
+  /* 登录页渐变 */
+  --color-login-gradient-1: #2a3442;
+  --color-login-gradient-2: #252d3a;
+  --color-login-gradient-3: #1e2530;
+
+  /* 阴影 */
+  --shadow-drawer: -8px 0 24px rgba(0, 0, 0, 0.4);
+  --shadow-hover: 0 8px 20px -2px rgba(0, 0, 0, 0.45);
+  --shadow-ai: 0 8px 22px rgba(0, 0, 0, 0.4);
 }

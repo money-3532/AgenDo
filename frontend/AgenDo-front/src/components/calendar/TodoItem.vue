@@ -13,8 +13,8 @@ defineEmits(['select', 'hover', 'leave', 'toggle'])
     :class="{ 'todo-chip--done': entry.completion_status === 'completed' }"
     role="button"
     tabindex="0"
-    :title="entry.title"
-    @click="$emit('select', entry.id)"
+    :title="[entry.title, { COMPLETED: '已完成', CANCELED: '已取消', OVERDUE: '已逾期' }[entry.detail?.display_status]].filter(Boolean).join(' · ')"
+    @click.stop="$emit('select', entry.id)"
     @keydown.enter.prevent="$emit('select', entry.id)"
     @keydown.space.prevent="$emit('select', entry.id)"
     @mouseenter="$emit('hover', entry, $event)"
@@ -61,7 +61,7 @@ defineEmits(['select', 'hover', 'leave', 'toggle'])
   height: 13px;
   flex-shrink: 0;
   padding: 0;
-  border: 1px solid #a3b6ca;
+  border: 1px solid var(--color-border-today);
   border-radius: var(--radius-3);
   background: var(--color-bg-card);
   cursor: pointer;

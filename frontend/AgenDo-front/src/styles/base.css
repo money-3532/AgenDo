@@ -76,7 +76,7 @@ svg {
 
 ::-webkit-scrollbar-thumb {
   border-radius: var(--radius-full);
-  background: #d8e3ef;
+  background: var(--color-progress-summary-track);
 }
 
 ::-webkit-scrollbar-track {

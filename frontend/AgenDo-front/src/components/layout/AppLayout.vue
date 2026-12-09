@@ -1,22 +1,19 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useCalendarStore } from '@/stores/calendar'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useAiStore } from '@/stores/ai'
-import { createEntry, setEntryRelatedRefs, importToCalendar, removeFromCalendar, importToTodos, removeFromTodos } from '@/api'
-import { formatDateCN } from '@/utils/date'
+import { createEntry, setEntryRelatedRefs } from '@/api'
 import AppSidebar from './AppSidebar.vue'
 import WorkspaceTopBar from './WorkspaceTopBar.vue'
-import AppIcon from '@/components/ui/AppIcon.vue'
 import EntryDrawer from '@/components/panel/EntryDrawer.vue'
-import AiTaskDrawer from '@/components/panel/AiTaskDrawer.vue'
+import AiWorkbench from '@/components/ai/AiWorkbench.vue'
 import EntryHoverPreview from '@/components/panel/EntryHoverPreview.vue'
-import TagCreateModal from '@/components/notes/TagCreateModal.vue'
-import ListPickerModal from '@/components/notes/ListPickerModal.vue'
 import TodoPickerModal from '@/components/notes/TodoPickerModal.vue'
 import NotePickerModal from '@/components/notes/NotePickerModal.vue'
 import ImportDateModal from '@/components/ImportDateModal.vue'
+import ListPickerModal from '@/components/notes/ListPickerModal.vue'
 import AiPendingCard from '@/components/ai/AiPendingCard.vue'
 
 const route = useRoute()
@@ -29,12 +26,12 @@ const notePickerVisible = ref(false)
 const importModalVisible = ref(false)
 const importModalEntry = ref(null)
 
-/** 侧栏拖拽：默认 300，上限 400 且保证工作区至少 900，低于 200 直接收起 */
-const SIDEBAR_WIDTH = 300
+/** 侧栏拖拽：默认 280，上限 400 且保证工作区至少 900，低于 220 收起为 64 图标栏 */
+const SIDEBAR_WIDTH = 280
+const SIDEBAR_COLLAPSED_WIDTH = 64
 const SIDEBAR_MAX_WIDTH = 400
 const SIDEBAR_HIDE_THRESHOLD = 220
 const WORKSPACE_MIN_WIDTH = 900
-let collapseTimer = null
 const dragState = { active: false, startX: 0, startWidth: 0, width: 0, moved: false }
 
 const maxSidebarWidth = () => {
@@ -44,47 +41,32 @@ const maxSidebarWidth = () => {
 
 const clampSidebarWidth = (width) => Math.min(maxSidebarWidth(), Math.max(0, width))
 
-/** 拖拽下限锁在阈值，松手时再决定收起 */
-const clampDragWidth = (width) =>
-  Math.min(maxSidebarWidth(), Math.max(SIDEBAR_HIDE_THRESHOLD, width))
-
 const sidebarStyle = computed(() => ({
   width: `${cal.sidebarWidth}px`,
   transition: cal.sidebarDragging ? 'none' : undefined,
 }))
 
-const clearCollapseTimer = () => {
-  if (!collapseTimer) return
-  clearTimeout(collapseTimer)
-  collapseTimer = null
-}
-
+/** 收起为 64px 图标栏，组件保持挂载，宽度过渡由 CSS 完成 */
 const hideSidebar = () => {
-  clearCollapseTimer()
-  cal.sidebarWidth = 0
-  collapseTimer = setTimeout(() => {
-    collapseTimer = null
-    if (!cal.sidebarDragging && cal.sidebarWidth === 0) cal.sidebarHidden = true
-  }, 140)
+  cal.sidebarHidden = true
+  cal.sidebarWidth = SIDEBAR_COLLAPSED_WIDTH
 }
 
 const revealSidebar = () => {
-  clearCollapseTimer()
   cal.sidebarHidden = false
-  cal.sidebarWidth = 0
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      cal.sidebarWidth = SIDEBAR_WIDTH
-    })
-  })
+  cal.sidebarWidth = SIDEBAR_WIDTH
+}
+
+const toggleSidebar = () => {
+  if (cal.sidebarHidden) revealSidebar()
+  else hideSidebar()
 }
 
 const onHandlePointerDown = (event) => {
   if (event.button !== 0) return
-  clearCollapseTimer()
   dragState.active = true
   dragState.startX = event.clientX
-  dragState.startWidth = cal.sidebarHidden ? 0 : cal.sidebarWidth
+  dragState.startWidth = cal.sidebarHidden ? SIDEBAR_COLLAPSED_WIDTH : cal.sidebarWidth
   dragState.width = dragState.startWidth
   dragState.moved = false
   cal.sidebarDragging = true
@@ -108,9 +90,19 @@ const onHandlePointerMove = (event) => {
   }
 
   const raw = dragState.startWidth + delta
-  const next = clampDragWidth(raw)
-  // 触到上下限后重置锚点，回拉时立刻跟手
-  if (raw < SIDEBAR_HIDE_THRESHOLD || raw > maxSidebarWidth()) {
+
+  // 拖到阈值以下立即收起为图标栏，无需等松手
+  if (raw <= SIDEBAR_HIDE_THRESHOLD) {
+    dragState.active = false
+    dragState.moved = false
+    cal.sidebarDragging = false
+    hideSidebar()
+    return
+  }
+
+  const next = Math.min(maxSidebarWidth(), raw)
+  // 触到上限后重置锚点，回拉时立刻跟手
+  if (raw > maxSidebarWidth()) {
     dragState.startX = event.clientX
     dragState.startWidth = next
   }
@@ -124,23 +116,17 @@ const onHandlePointerUp = (event) => {
   cal.sidebarDragging = false
   event.currentTarget.releasePointerCapture?.(event.pointerId)
 
-  // 未移动视为点击：隐藏 / 唤出
-  if (!dragState.moved) {
-    if (cal.sidebarHidden) revealSidebar()
-    else hideSidebar()
-    return
-  }
+  // 纯点击分割线不切换显隐，收起/展开交给拖拽与悬浮
+  if (!dragState.moved) return
 
-  // 停在阈值处松手即收起；阈值以上保持当前宽度
-  if (dragState.width <= SIDEBAR_HIDE_THRESHOLD) hideSidebar()
-  else cal.sidebarWidth = clampSidebarWidth(dragState.width)
+  cal.sidebarWidth = clampSidebarWidth(dragState.width)
 }
-
-onBeforeUnmount(clearCollapseTimer)
 
 const navKey = computed(() => {
   if (route.name === 'todos') return 'todos'
   if (route.name === 'notes' || route.name === 'note-detail') return 'notes'
+  if (route.name === 'library' || route.name === 'library-file') return 'library'
+  if (route.name === 'recycle') return 'recycle'
   return 'calendar'
 })
 
@@ -152,6 +138,8 @@ const newEntryLabel = computed(() => {
 })
 
 const page = computed(() => {
+  if (navKey.value === 'library') return { title: '资料库' }
+  if (navKey.value === 'recycle') return { title: '回收箱' }
   if (navKey.value === 'todos') {
     return {
       title: '待办中心',
@@ -163,7 +151,7 @@ const page = computed(() => {
     return {
       title: '备忘笔记',
       hint: '',
-      search: '搜索笔记与标签',
+      search: '搜索日程、待办与备忘',
     }
   }
   return {
@@ -183,11 +171,6 @@ const sidebarContext = computed(() => {
     }
   }
   return null
-})
-
-const navCounts = computed(() => {
-  const { calendar, todos, notes } = ws.counts
-  return calendar || todos || notes ? ws.counts : cal.navCounts
 })
 
 const hoverPreviewData = computed(() => {
@@ -215,12 +198,12 @@ const hoverPreviewData = computed(() => {
 
 const handleNav = (key) => {
   if (key === 'ai') {
-    ai.openTask()
-    return
+    return ai.openTask()
   }
   if (key === 'calendar') router.push('/')
   if (key === 'todos') router.push('/todos')
   if (key === 'notes') router.push('/notes')
+  if (key === 'library' || key === 'recycle') router.push({ name: key })
 }
 
 const handleCreateContext = async (kind) => {
@@ -236,8 +219,7 @@ const handleCreateContext = async (kind) => {
 
 const handleNewEntry = () => {
   if (navKey.value === 'notes') {
-    handleCreateContext('notes')
-    return
+    return handleCreateContext('notes')
   }
   if (navKey.value === 'todos') {
     cal.openDraft({ type: 'todo' })
@@ -256,8 +238,10 @@ const handleSave = async (payload) => {
   await Promise.all([ws.refreshMeta(), ws.loadTodos()])
 }
 
-const handleDelete = async (id) => {
-  await cal.removeEntry(id)
+const refreshTodoState = () => Promise.all([cal.load(), ws.loadTodos(), ws.refreshMeta()])
+
+const handleDelete = async (id, scope, revision) => {
+  await cal.removeEntry(id, scope, revision)
   await Promise.all([ws.refreshMeta(), ws.loadTodos()])
 }
 
@@ -269,8 +253,20 @@ const handlePreviewToggle = async (id) => {
   if (entry && todo) entry.completion_status = todo.completion_status
 }
 
-const handleSelectList = (listId) => {
-  router.push({ path: '/todos', query: { list: listId } })
+/** 简报内勾选待办：同步工作区与日历副本，并刷新侧栏简报的勾选状态与进度 */
+const handleBriefingToggleTodo = async (id) => {
+  await ws.toggleTodo(id)
+  const entry = cal.entries.find((item) => item.id === id)
+  const todo = ws.todos.find((item) => item.id === id)
+  if (entry && todo) entry.completion_status = todo.completion_status
+  await cal.loadSummary()
+}
+
+const openEntryResult = (id) => {
+  if (id.startsWith('asset:')) return router.push({ name: 'library-file', params: { id: id.slice(6) } })
+  if (!id.startsWith('note:')) return cal.openEntry(id)
+  cal.closeEntry()
+  return router.push(`/notes/${id}`)
 }
 
 const ensureRelatedRefs = () => {
@@ -279,52 +275,70 @@ const ensureRelatedRefs = () => {
   }
 }
 
-/** 统一持久化 refs：同时写 drawerEntry + mock 源 + cal.entries 副本（三者同步） */
-const persistRefs = (newRefs) => {
-  if (!cal.drawerEntry) return
-  cal.drawerEntry.related_refs = newRefs
-  setEntryRelatedRefs(cal.drawerEntry.id, newRefs)
-  // 同步更新 cal.entries 里的对应对象（entriesByDate 是 getter，会自动跟上）
-  const mirror = cal.entries.find((e) => e.id === cal.drawerEntry.id)
+const persistRefs = async (newRefs) => {
+  const entry = cal.drawerEntry
+  if (!entry) return false
+  const previous = entry.related_refs
+  const mirror = cal.entries.find((item) => item.id === entry.id)
+  const previousMirror = mirror?.related_refs
+  entry.related_refs = newRefs
   if (mirror) mirror.related_refs = newRefs
+  // 草稿尚未有后端 id，关联在创建条目后统一提交
+  if (entry.id === 'draft') return true
+  try {
+    const saved = await setEntryRelatedRefs(entry.id, newRefs)
+    if (cal.drawerEntry?.id === entry.id) cal.drawerEntry.related_refs = saved.related_refs
+    if (mirror) mirror.related_refs = saved.related_refs
+    return true
+  } catch (failure) {
+    // 提交失败时回滚乐观更新，避免界面显示尚未保存的关联
+    if (cal.drawerEntry?.id === entry.id) cal.drawerEntry.related_refs = previous
+    if (mirror) mirror.related_refs = previousMirror
+    ws.showToast(failure?.message || '关联更新失败，请重试')
+    return false
+  }
 }
 
-const handleRelatedConfirm = (ids) => {
+const handleRelatedConfirm = async (ids) => {
   todoPickerVisible.value = false
   ensureRelatedRefs()
   let added = 0
-  const current = cal.drawerEntry.related_refs || []
+  const current = [...(cal.drawerEntry?.related_refs || [])]
   for (const id of ids || []) {
     if (!current.some((r) => r.type === 'todo' && r.id === id)) {
       current.push({ type: 'todo', id })
       added++
     }
   }
-  persistRefs(current)
-  ws.showToast(added ? `已关联 ${added} 条待办` : '未选择待办')
+  if (!added) {
+    ws.showToast('未选择待办')
+    return
+  }
+  if (!(await persistRefs(current))) return
+  ws.showToast(`已关联 ${added} 条待办`)
 }
 
-const handleNotePicked = (note) => {
+const handleNotePicked = async (note) => {
   notePickerVisible.value = false
   if (!note) return
   ensureRelatedRefs()
-  const current = cal.drawerEntry.related_refs || []
+  const current = [...(cal.drawerEntry?.related_refs || [])]
   if (!current.some((r) => r.type === 'note' && r.id === note.id)) {
     current.push({ type: 'note', id: note.id })
-    persistRefs(current)
+    if (!(await persistRefs(current))) return
     ws.showToast(`已关联备忘「${note.title}」`)
   }
 }
 
 const handleRemoveRelated = ({ type, id }) => {
   ensureRelatedRefs()
-  const current = (cal.drawerEntry.related_refs || []).filter(
+  const current = (cal.drawerEntry?.related_refs || []).filter(
     (r) => !(r.type === type && r.id === id),
   )
-  persistRefs(current)
+  return persistRefs(current)
 }
 
-/** 笔记 / 待办导入到日程：打开日期选择弹窗 */
+/** 笔记或待办安排到日历：打开日期选择弹窗 */
 const handleImportNote = (entry) => {
   if (!entry) return
   const fresh =
@@ -336,101 +350,58 @@ const handleImportNote = (entry) => {
   importModalVisible.value = true
 }
 
-/** 导入 / 移除后用最新数据刷新弹窗里的条目，保证「已导入到」列表实时更新 */
-const refreshImportEntry = () => {
-  if (!importModalEntry.value) return
-  const id = importModalEntry.value.id
-  const fresh =
-    ws.notes.find((n) => n.id === id) ||
-    ws.todos.find((t) => t.id === id) ||
-    cal.entries.find((e) => e.id === id)
-  if (fresh) importModalEntry.value = fresh
-}
-
-const handleImportConfirm = async (dateKey) => {
-  const entry = importModalEntry.value
-  if (!entry || !dateKey) return
-  await importToCalendar(entry.id, dateKey)
-  await Promise.all([cal.load(), ws.loadNotes(), ws.loadTodos()])
-  refreshImportEntry()
-  ws.showToast(`已导入到日程：${formatDateCN(dateKey)}`)
-}
-
-const handleImportRemove = async (dateKey) => {
-  const entry = importModalEntry.value
-  if (!entry) return
-  await removeFromCalendar(entry.id, dateKey)
-  await Promise.all([cal.load(), ws.loadNotes(), ws.loadTodos()])
-  refreshImportEntry()
-  ws.showToast('已从日程移除')
-}
-
 const closeImportModal = () => {
   importModalVisible.value = false
   importModalEntry.value = null
 }
 
-/** 笔记导入到待办中心：点击切换（已导入则移除），原笔记仍保留在备忘笔记 */
-const handleToggleImportTodos = async (note) => {
-  if (!note) return
-  if (note.imported_to_todos) {
-    await removeFromTodos(note.id)
-    ws.showToast('已从待办中心移除')
-  } else {
-    await importToTodos(note.id)
-    ws.showToast(`已导入到待办中心：${note.title}`)
-  }
-  await ws.loadNotes()
+const handleSignOut = async () => {
+  if (!(await ws.logout())) return
+  ai.$reset()
+  cal.$reset()
+  await router.replace('/login')
 }
 
-onMounted(() => {
-  ws.bootstrap()
-  cal.loadSummary()
-  ai.bootstrap()
-})
+onMounted(() => Promise.all([ws.bootstrap().then(() => ai.loadHistory()), cal.loadSummary()]))
 </script>
 
 <template>
   <div class="app-shell">
     <AppSidebar
-      v-if="!cal.sidebarHidden"
+      :collapsed="cal.sidebarHidden"
       :style="sidebarStyle"
       :user="ws.user || cal.summary?.user"
       :briefing="cal.summary?.briefing"
-      :counts="navCounts"
       :active-key="navKey"
       :context="sidebarContext"
       :new-label="newEntryLabel"
-      @toggle="hideSidebar"
+      @toggle="toggleSidebar"
       @new-entry="handleNewEntry"
       @select="handleNav"
       @open-ai="ai.openTask"
       @select-note="(id) => router.push(`/notes/${id}`)"
-      @select-list="handleSelectList"
-      @create-context="handleCreateContext"
       @import-note="handleImportNote"
-      @import-note-todos="handleToggleImportTodos"
+      @toggle-todo="handleBriefingToggleTodo"
+      @sign-out="handleSignOut"
+      @account-settings="router.push({ name: 'account-settings' })"
     />
 
     <div class="workspace">
-      <button
-        class="collapse-handle"
-        type="button"
-        :aria-label="cal.sidebarHidden ? '显示侧栏' : '收起侧栏'"
+      <div
+        class="sidebar-resizer"
         title="拖动调整侧栏宽度"
         @pointerdown.prevent="onHandlePointerDown"
         @pointermove="onHandlePointerMove"
         @pointerup="onHandlePointerUp"
         @pointercancel="onHandlePointerUp"
-      >
-        <AppIcon :name="cal.sidebarHidden ? 'chevron-right' : 'chevron-left'" :size="12" />
-      </button>
+      ></div>
 
       <WorkspaceTopBar
         v-if="navKey !== 'notes'"
         :title="page.title"
         :hint="page.hint"
         :search="page.search"
+        @open-entry="openEntryResult"
       />
 
       <main class="workspace__main">
@@ -442,18 +413,21 @@ onMounted(() => {
       :entry="cal.drawerEntry"
       :loading="cal.drawerLoading"
       @close="cal.closeEntry"
-      @save="handleSave"
-      @delete="handleDelete"
+      :save-entry="handleSave"
+      :delete-entry="handleDelete"
+      @state-changed="refreshTodoState"
       @pick-related="todoPickerVisible = true"
       @pick-note="notePickerVisible = true"
       @remove-related="handleRemoveRelated"
+      @open-related="openEntryResult"
     />
 
-    <AiTaskDrawer
+    <AiWorkbench
       :task-data="ai.task"
       :loading="ai.taskLoading"
       @close="ai.closeTask"
-      @cancel="ai.closeTask"
+      @cancel="ai.stopPlan"
+      @open-entry="id => { ai.closeTask(); openEntryResult(id) }"
       @confirm="ai.confirmPlan"
     />
 
@@ -465,13 +439,14 @@ onMounted(() => {
       @toggle="handlePreviewToggle"
     />
 
-    <TagCreateModal v-if="ws.tagModalVisible" @close="ws.closeTagModal" @create="ws.createTag" />
+
 
     <ListPickerModal
       v-if="ws.listPicker.visible"
       :picker="ws.listPicker"
       :lists="ws.todoLists"
       :counts="ws.pendingCountByList"
+      :importing="ws.importing"
       @close="ws.closeListPicker"
       @confirm="ws.confirmImport"
     />
@@ -495,8 +470,7 @@ onMounted(() => {
       :visible="importModalVisible"
       :entry="importModalEntry"
       @close="closeImportModal"
-      @import="handleImportConfirm"
-      @remove="handleImportRemove"
+      @saved="cal.load"
     />
 
     <AiPendingCard />
@@ -525,29 +499,32 @@ onMounted(() => {
   height: 100%;
 }
 
-.collapse-handle {
+/* 侧栏右侧的透明拖拽热区，视觉分割线由侧栏自身的右边框提供 */
+.sidebar-resizer {
   position: absolute;
-  left: -1px;
-  top: 50%;
+  left: -4px;
+  top: 0;
+  bottom: 0;
   z-index: 20;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 36px;
-  transform: translateY(-50%);
-  border: 1px solid #dce4ee;
-  border-radius: var(--radius-7);
-  background: #f4f7fb;
-  color: var(--color-text-secondary);
-  box-shadow: 0 2px 6px rgba(38, 61, 89, 0.1);
+  width: 8px;
   cursor: col-resize;
   touch-action: none;
   user-select: none;
 }
 
-.collapse-handle:hover {
-  color: var(--color-brand);
+.sidebar-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+
+.sidebar-resizer:hover::after {
+  background: var(--color-brand);
 }
 
 .workspace__main {
