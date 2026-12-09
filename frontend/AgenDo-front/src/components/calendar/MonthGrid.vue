@@ -1,6 +1,6 @@
 <script setup>
 import DayCell from './DayCell.vue'
-import { onBeforeUnmount } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { WEEKDAY_LABELS } from '@/utils/date'
 
 defineProps({
@@ -10,6 +10,8 @@ defineProps({
   loading: { type: Boolean, default: false },
 })
 const emit = defineEmits(['select', 'add', 'hover', 'leave', 'toggle-todo', 'shift-month'])
+
+const bodyRef = ref(null)
 
 /** 滚轮翻月：格内条目可滚动时优先滚条目；一次连续滚动手势只翻一页，惯性不会连翻 */
 const WHEEL_THRESHOLD = 48
@@ -24,6 +26,10 @@ const onWheel = (event) => {
   const cell = event.target instanceof Element ? event.target.closest('.day-cell') : null
   const items = cell?.querySelector('.day-cell__items')
   if (items && items.scrollHeight > items.clientHeight) return
+
+  // 窗口过矮导致月历出现纵向滚动时，滚轮用于滚动查看，不再翻月
+  const body = bodyRef.value
+  if (body && body.scrollHeight > body.clientHeight) return
 
   event.preventDefault()
   accumulated += event.deltaY * (event.deltaMode === 1 ? 16 : 1)
@@ -47,7 +53,7 @@ onBeforeUnmount(() => clearTimeout(idleTimer))
     <header class="month-grid__weekdays">
       <span v-for="label in WEEKDAY_LABELS" :key="label" class="month-grid__weekday">{{ label }}</span>
     </header>
-    <div class="month-grid__body">
+    <div ref="bodyRef" class="month-grid__body">
       <DayCell
         v-for="cell in cells"
         :key="cell.key"
@@ -100,10 +106,17 @@ onBeforeUnmount(() => clearTimeout(idleTimer))
 .month-grid__body {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  grid-auto-rows: minmax(0, 1fr);
+  /* 每周最低高度 = 上内边距 9 + 日期行 24 + 间距 4 + 进度条 3 + 间距 4 + 一条日程 22 + 下内边距 8，
+     约 74px，取 76px 保证窗口较矮时第一条日程也完整可见，超出部分纵向滚动 */
+  grid-auto-rows: minmax(76px, 1fr);
   flex: 1;
   gap: 1px;
   min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(85, 120, 158, 0.24) transparent;
   background: var(--color-border);
 }
 </style>
