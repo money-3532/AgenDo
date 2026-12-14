@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { useAiStore } from '@/stores/ai'
 
@@ -12,6 +12,14 @@ defineEmits(['cancel', 'toggle-history'])
 
 const ai = useAiStore()
 const menuOpen = ref(false)
+const rootRef = ref(null)
+
+const closeOnOutside = (event) => {
+  if (menuOpen.value && rootRef.value && !rootRef.value.contains(event.target)) menuOpen.value = false
+}
+
+onMounted(() => document.addEventListener('pointerdown', closeOnOutside))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', closeOnOutside))
 
 const prompts = [
   { icon: 'file-text', label: '分析这个文件' },
@@ -24,16 +32,20 @@ const canCancel = computed(() => !props.loading && ['READY', 'RUNNING', 'RECONCI
 
 const pickPrompt = (item) => {
   ai.draft = item.label
+}
+
+const attach = () => {
   menuOpen.value = false
+  ai.pickAttachment()
 }
 </script>
 
 <template>
-  <footer class="composer">
+  <footer ref="rootRef" class="composer">
     <div v-show="menuOpen" class="composer__menu">
-      <button v-for="item in prompts" :key="item.label" class="composer__prompt" type="button" @click="pickPrompt(item)">
-        <AppIcon :name="item.icon" :size="13" />
-        {{ item.label }}
+      <button class="composer__prompt" type="button" @click="attach">
+        <AppIcon name="paperclip" :size="13" />
+        上传附件
       </button>
     </div>
 
@@ -42,6 +54,19 @@ const pickPrompt = (item) => {
       <span>{{ ai.attachment.name }}</span>
       <button type="button" aria-label="移除附件" @click="ai.attachment = null">
         <AppIcon name="x" :size="12" />
+      </button>
+    </div>
+
+    <div class="composer__suggestions">
+      <button
+        v-for="item in prompts"
+        :key="item.label"
+        class="composer__suggestion"
+        type="button"
+        @click="pickPrompt(item)"
+      >
+        <AppIcon :name="item.icon" :size="12" />
+        {{ item.label }}
       </button>
     </div>
 
@@ -115,6 +140,38 @@ const pickPrompt = (item) => {
 }
 
 .composer__prompt:hover {
+  background: var(--color-bg-page);
+  color: var(--color-text-primary);
+}
+
+.composer__suggestions {
+  display: flex;
+  gap: var(--space-6);
+  margin-bottom: var(--space-8);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.composer__suggestions::-webkit-scrollbar {
+  height: 0;
+}
+
+.composer__suggestion {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 var(--space-9);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  font-size: var(--font-size-10);
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+}
+
+.composer__suggestion:hover {
+  border-color: var(--color-border-selected);
   background: var(--color-bg-page);
   color: var(--color-text-primary);
 }

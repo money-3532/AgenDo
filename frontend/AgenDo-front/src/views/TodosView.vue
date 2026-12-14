@@ -38,8 +38,6 @@ const activeTab = computed(() =>
   filterTime.value === 'today' || filterTime.value === 'week' ? filterTime.value : 'all',
 )
 
-const customDateLabel = computed(() => (filterCustomDate.value ? formatDateCN(filterCustomDate.value) : ''))
-
 const clearFilters = () => {
   filterPriority.value = []
   filterStatus.value = []
@@ -272,7 +270,6 @@ const openPreviewEntry = (id) => {
         v-model:status="filterStatus"
         v-model:time="filterTime"
         v-model:custom-date="filterCustomDate"
-        :custom-date-label="customDateLabel"
         @clear="clearFilters"
       />
 

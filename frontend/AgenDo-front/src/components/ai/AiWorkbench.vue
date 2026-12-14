@@ -21,12 +21,92 @@ defineEmits(['close', 'confirm', 'cancel', 'open-entry'])
 const ai = useAiStore()
 const showHistory = ref(false)
 const bodyRef = ref(null)
+const activeIndex = ref(0)
+
+
+const messageNodes = () => Array.from(bodyRef.value?.querySelectorAll('.message') || [])
+
+const hoverIndex = ref(-1)
+const tipPosition = ref({ top: 0, left: 0 })
+
+/** 悬浮到圆点时在右侧显示该条提问的完整内容 */
+const showTip = (index, event) => {
+  const rect = event.currentTarget.getBoundingClientRect()
+  hoverIndex.value = index
+  tipPosition.value = {
+    left: rect.right + 10,
+    top: Math.min(Math.max(rect.top + rect.height / 2, 96), window.innerHeight - 96),
+  }
+}
+
+const hideTip = () => {
+  hoverIndex.value = -1
+}
+
+/** 只记录用户发出的消息 */
+const userMessages = computed(() => ai.messages.filter(message => message.role === 'user'))
+
+const userNodes = () => {
+  const nodes = messageNodes()
+  return nodes.filter((node, i) => ai.messages[i]?.role === 'user')
+}
+
+/** 滚动时高亮当前可视区域最上方的那条提问 */
+const onBodyScroll = () => {
+  const container = bodyRef.value
+  const nodes = userNodes()
+  if (!container || !nodes.length) return
+  const bodyTop = container.getBoundingClientRect().top
+  let index = 0
+  nodes.forEach((node, i) => {
+    if (node.getBoundingClientRect().top - bodyTop <= 24) index = i
+  })
+  activeIndex.value = index
+}
+
+/** 点击圆点滚动到对应提问 */
+const jumpTo = (index) => {
+  const container = bodyRef.value
+  const node = userNodes()[index]
+  if (!container || !node) return
+  const offset = node.getBoundingClientRect().top - container.getBoundingClientRect().top
+  container.scrollTo({ top: container.scrollTop + offset - 12, behavior: 'smooth' })
+  activeIndex.value = index
+}
+
+const tipText = (message) => (message?.text || '').replace(/\s+/g, ' ').trim() || '对话记录'
 
 const task = computed(() => props.taskData?.task || null)
 const steps = computed(() => props.taskData?.steps || [])
 const phase = computed(() => props.taskData?.operation?.phase)
 const doneCount = computed(() => steps.value.filter((step) => step.status === 'SUCCEEDED').length)
 const stopReason = computed(() => props.taskData?.operation?.stopReason || '')
+
+const PLAN_TEXT = '已生成执行计划，请核对后确认。'
+const CANDIDATE_TEXT = '已整理候选操作，可逐项核对后预览。'
+
+const lastAiMessage = (text) => [...ai.messages].reverse().find(m => m.role === 'ai' && m.text === text)
+
+/** 当前任务仍需确认或正在执行时，自动展开对应消息里的任务详情 */
+const autoOpenMessageId = computed(() => {
+  if (ai.editingCandidates) return lastAiMessage(CANDIDATE_TEXT)?.id ?? null
+  if (['READY', 'RUNNING'].includes(phase.value) && task.value?.id) {
+    const match = ai.messages.filter(m =>
+      m.role === 'ai' && m.text === PLAN_TEXT && (!m.detail?.planId || m.detail.planId === task.value.id))
+    return match.at(-1)?.id ?? null
+  }
+  return null
+})
+
+/** 当前任务（含旧版对话里最后一条计划/候选消息）展示实时面板，其余展示快照 */
+const isLiveDetail = (message) => {
+  if (message.detail?.planId && task.value?.id === message.detail.planId) return true
+  if (message.text === PLAN_TEXT && !message.detail) {
+    return Boolean(task.value?.id && lastAiMessage(PLAN_TEXT)?.id === message.id)
+  }
+  if (message.text === CANDIDATE_TEXT) return lastAiMessage(CANDIDATE_TEXT)?.id === message.id
+  return false
+}
 
 const createdLabel = computed(() => {
   const raw = task.value?.created_at
@@ -40,6 +120,7 @@ watch(
   async () => {
     await nextTick()
     bodyRef.value?.scrollTo({ top: bodyRef.value.scrollHeight, behavior: 'smooth' })
+    activeIndex.value = Math.max(userMessages.value.length - 1, 0)
   },
 )
 </script>
@@ -64,13 +145,80 @@ watch(
         </button>
       </header>
 
-      <div ref="bodyRef" class="ai-drawer__body" :class="{ 'ai-drawer__body--loading': loading }">
+      <div class="ai-drawer__main">
+        <nav v-if="userMessages.length" class="ai-rail" aria-label="我的提问记录">
+          <button
+            v-for="(message, index) in userMessages"
+            :key="message.id"
+            class="ai-rail__dot"
+            :class="{ 'ai-rail__dot--active': index === activeIndex }"
+            type="button"
+            :aria-label="`跳到第 ${index + 1} 条提问`"
+            :aria-current="index === activeIndex ? 'true' : undefined"
+            @click="jumpTo(index)"
+            @mouseenter="showTip(index, $event)"
+            @mouseleave="hideTip"
+            @focus="showTip(index, $event)"
+            @blur="hideTip"
+          ></button>
+        </nav>
+
+        <div
+          v-if="hoverIndex >= 0 && userMessages[hoverIndex]"
+          class="ai-rail-tip"
+          :style="{ top: `${tipPosition.top}px`, left: `${tipPosition.left}px` }"
+        >{{ tipText(userMessages[hoverIndex]) }}</div>
+
+        <div
+          ref="bodyRef"
+          class="ai-drawer__body"
+          :class="{ 'ai-drawer__body--loading': loading, 'ai-drawer__body--railed': ai.messages.length }"
+          @scroll.passive="onBodyScroll"
+        >
         <AiConversation
           :messages="ai.messages"
           :thinking="ai.thinking"
           :questions="ai.questions"
+          :auto-open-id="autoOpenMessageId"
           @pick="(text) => (ai.draft = text)"
-        />
+        >
+          <template #detail="{ message }">
+            <template v-if="isLiveDetail(message)">
+              <AiStatusBar
+                v-if="phase"
+                :phase="phase"
+                :done-count="doneCount"
+                :total="steps.length"
+                :stop-reason="stopReason"
+              />
+
+              <AiCandidateList v-if="ai.editingCandidates && ai.candidates.length" :loading="loading" />
+
+              <AiPlanPreview
+                v-if="steps.length && !ai.editingCandidates"
+                :steps="steps"
+                @open-entry="id => $emit('open-entry', id)"
+              />
+
+              <AiResultPanel v-if="phase && !ai.editingCandidates" :task-data="taskData" :loading="loading" />
+
+              <AiUndoSheet v-if="ai.undoDraft" :loading="loading" />
+
+              <AiConfirmBar
+                v-if="phase === 'READY' && taskData.verified && !ai.editingCandidates"
+                :count="steps.length"
+                :loading="loading"
+                @confirm="$emit('confirm')"
+              />
+            </template>
+            <AiPlanPreview
+              v-else-if="message.detail?.steps?.length"
+              :steps="message.detail.steps"
+              @open-entry="id => $emit('open-entry', id)"
+            />
+            <p v-else class="ai-detail-empty">该任务来自旧版对话记录，未保存可展开的步骤详情。</p>
+          </template>
+        </AiConversation>
 
         <button
           v-if="showHistory && task"
@@ -79,39 +227,11 @@ watch(
           @click="showHistory = false"
         >返回当前任务</button>
 
-        <template v-if="!showHistory">
-          <AiStatusBar
-            v-if="phase"
-            :phase="phase"
-            :done-count="doneCount"
-            :total="steps.length"
-            :stop-reason="stopReason"
-          />
-
-          <AiCandidateList v-if="ai.editingCandidates && ai.candidates.length" :loading="loading" />
-
-          <p v-if="ai.taskError" class="ai-error" role="status">
-            <AppIcon name="alert-triangle" :size="12" />
-            {{ ai.taskError }}
-          </p>
-
-          <AiPlanPreview
-            v-if="steps.length && !ai.editingCandidates"
-            :steps="steps"
-            @open-entry="id => $emit('open-entry', id)"
-          />
-
-          <AiResultPanel v-if="phase && !ai.editingCandidates" :task-data="taskData" :loading="loading" />
-
-          <AiUndoSheet v-if="ai.undoDraft" :loading="loading" />
-
-          <AiConfirmBar
-            v-if="phase === 'READY' && taskData.verified && !ai.editingCandidates"
-            :count="steps.length"
-            :loading="loading"
-            @confirm="$emit('confirm')"
-          />
-        </template>
+        <p v-if="!showHistory && ai.taskError" class="ai-error" role="status">
+          <AppIcon name="alert-triangle" :size="12" />
+          {{ ai.taskError }}
+        </p>
+        </div>
       </div>
 
       <AiComposer
@@ -361,6 +481,122 @@ watch(
   color: var(--color-text-secondary);
 }
 
+.ai-drawer__main {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+/* 左侧对话记录导航：圆点随滚动高亮，hover 显示消息摘要 */
+.ai-rail {
+  position: absolute;
+  top: var(--space-4);
+  bottom: var(--space-4);
+  left: var(--space-14);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-4) 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+/* 圆点列过长时自身滚动，滚动条默认隐藏、悬浮时淡显 */
+.ai-rail:hover {
+  scrollbar-color: var(--color-border) transparent;
+}
+
+.ai-rail::-webkit-scrollbar {
+  width: 6px;
+}
+
+.ai-rail::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: var(--radius-full);
+  background-clip: padding-box;
+}
+
+.ai-rail:hover::-webkit-scrollbar-thumb {
+  background-color: var(--color-border);
+}
+
+.ai-rail__dot {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-border);
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+/* 扩大点击热区，避免 8px 圆点难以命中 */
+.ai-rail__dot::after {
+  content: '';
+  position: absolute;
+  inset: -4px -6px;
+}
+
+.ai-rail__dot:hover,
+.ai-rail__dot:focus-visible {
+  background: var(--color-text-muted);
+  transform: scale(1.25);
+}
+
+.ai-rail__dot--active,
+.ai-rail__dot--active:hover {
+  background: var(--color-text-primary);
+}
+
+/* 悬浮预览：固定定位，不受圆点列滚动容器裁剪 */
+.ai-rail-tip {
+  position: fixed;
+  z-index: 60;
+  width: max-content;
+  max-width: 240px;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-8);
+  background: var(--color-text-primary);
+  font-size: var(--font-size-11);
+  line-height: 1.6;
+  color: var(--color-text-inverse);
+  text-align: left;
+  word-break: break-word;
+  white-space: normal;
+  box-shadow: var(--shadow-hover);
+  pointer-events: none;
+  transform: translateY(-50%);
+  animation: ai-rail-tip-in 0.12s ease-out;
+}
+
+/* 指向圆点的小三角 */
+.ai-rail-tip::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--color-text-primary);
+  transform: translateY(-50%) rotate(45deg);
+}
+
+@keyframes ai-rail-tip-in {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-50%) scale(1);
+  }
+}
+
 .ai-drawer__body {
   display: flex;
   flex: 1;
@@ -368,6 +604,10 @@ watch(
   gap: var(--space-14);
   padding: 0 var(--space-20) var(--space-20);
   overflow-y: auto;
+}
+
+.ai-drawer__body--railed {
+  padding-left: var(--space-32);
 }
 
 .ai-drawer__body--loading {
@@ -378,6 +618,13 @@ watch(
   align-self: flex-start;
   font-size: var(--font-size-10);
   color: var(--color-text-link);
+}
+
+.ai-detail-empty {
+  margin: 0;
+  font-size: var(--font-size-10);
+  line-height: 1.6;
+  color: var(--color-text-muted);
 }
 
 .ai-error {

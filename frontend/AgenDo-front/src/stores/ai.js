@@ -125,8 +125,8 @@ export const useAiStore = defineStore('ai', {
       }
     },
 
-    pushMessage(role, text) {
-      this.messages.push({ id: ++this.seq, role, text, at: Date.now() })
+    pushMessage(role, text, extra) {
+      this.messages.push({ id: ++this.seq, role, text, at: Date.now(), ...extra })
       if (this.historyAccount && globalThis.indexedDB) {
         const history = JSON.parse(JSON.stringify({ messages: this.messages, plan: this.currentPlan }))
         void writeChat(this.historyAccount, history).catch(() => {
@@ -193,7 +193,7 @@ export const useAiStore = defineStore('ai', {
         this.previewIntent = null
         this.undoDraft = null
         this.taskError = ''
-        this.pushMessage('ai', '已整理候选操作，可逐项核对后预览。')
+        this.pushMessage('ai', '已整理候选操作，可逐项核对后预览。', { detail: { kind: 'candidates' } })
       } catch (error) {
         if (useWorkspaceStore().user?.id === accountId) this.pushMessage('ai', error.message)
       } finally {
@@ -238,7 +238,13 @@ export const useAiStore = defineStore('ai', {
         this.task = taskData(result, this.currentPlan)
         this.editingCandidates = false
         this.previewIntent = null
-        this.pushMessage('ai', '已生成执行计划，请核对后确认。')
+        this.pushMessage('ai', '已生成执行计划，请核对后确认。', {
+          detail: {
+            planId: result.id,
+            steps: JSON.parse(JSON.stringify(this.task.steps)),
+            verified: Boolean(this.task.verified),
+          },
+        })
       })
     },
 
@@ -247,6 +253,16 @@ export const useAiStore = defineStore('ai', {
       this.task = plan?.id && this.task?.operation?.id === plan.id ? this.task : { task: plan, steps: [], operation: null }
       if (!plan?.id) return
       await this.withTaskRequest(() => this.refreshOperation(plan))
+      // 旧版对话的计划消息没有详情快照，用刷新后的当前任务数据补全最后一条
+      const lastPlan = [...this.messages].reverse()
+        .find(m => m.role === 'ai' && m.text === '已生成执行计划，请核对后确认。')
+      if (lastPlan && !lastPlan.detail && this.task?.steps?.length) {
+        lastPlan.detail = {
+          planId: plan.id,
+          steps: JSON.parse(JSON.stringify(this.task.steps)),
+          verified: Boolean(this.task.verified),
+        }
+      }
     },
 
     editPlan() {

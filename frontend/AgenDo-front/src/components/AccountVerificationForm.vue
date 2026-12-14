@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
+import SelectField from '@/components/ui/SelectField.vue'
 import { requestVerification, submitVerification } from '@/api/accounts'
 
 const props = defineProps({
@@ -22,6 +23,7 @@ const options = computed(() => [
   ...(props.emailAvailable ? [{ id: 'email', label: '邮箱' }] : []),
   ...(props.phoneAvailable ? [{ id: 'phone', label: '手机号' }] : []),
 ])
+const channelOptions = computed(() => options.value.map(({ id, label }) => ({ value: id, label })))
 watch(options, (available) => {
   if (!available.some((option) => option.id === channel.value)) channel.value = available[0]?.id ?? ''
 }, { immediate: true })
@@ -77,9 +79,7 @@ const submit = () => run(async () => {
   <form v-if="options.length" class="account-form" @submit.prevent="submit">
     <label>
       验证方式
-      <select v-model="channel" :disabled="loading">
-        <option v-for="option in options" :key="option.id" :value="option.id">{{ option.label }}</option>
-      </select>
+      <SelectField v-model="channel" :options="channelOptions" :disabled="loading" block />
     </label>
     <label>
       {{ channel === 'email' ? '邮箱' : '手机号' }}
@@ -119,6 +119,12 @@ const submit = () => run(async () => {
 <style scoped>
 .account-form { display: grid; gap: var(--space-12); width: 100%; }
 .account-form label { display: grid; gap: var(--space-6); }
+.account-form :deep(.select-field__trigger) {
+  height: 34px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-8);
+  font-size: var(--font-size-13);
+}
 .account-form input, .account-form select, .account-form button {
   padding: var(--space-8) var(--space-12);
   border: 1px solid var(--color-border-input);

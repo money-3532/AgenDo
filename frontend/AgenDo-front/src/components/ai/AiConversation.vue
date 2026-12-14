@@ -1,12 +1,44 @@
 <script setup>
+import { ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 
-defineProps({
+const props = defineProps({
   messages: { type: Array, default: () => [] },
   thinking: { type: Boolean, default: false },
   questions: { type: Array, default: () => [] },
+  autoOpenId: { type: [Number, String], default: null },
 })
 defineEmits(['pick'])
+
+const PLAN_TEXT = '已生成执行计划，请核对后确认。'
+const CANDIDATE_TEXT = '已整理候选操作，可逐项核对后预览。'
+
+/** 有快照，或旧版对话里的计划/候选消息（按文本识别）都显示任务详情入口 */
+const hasDetail = (message) =>
+  message.role === 'ai' && (Boolean(message.detail) || [PLAN_TEXT, CANDIDATE_TEXT].includes(message.text))
+
+const openIds = ref([])
+
+const isOpen = (message) => openIds.value.includes(message.id)
+
+const toggle = (message) => {
+  openIds.value = isOpen(message)
+    ? openIds.value.filter(id => id !== message.id)
+    : [...openIds.value, message.id]
+}
+
+/** 当前任务需要用户确认时自动展开对应的任务详情 */
+watch(
+  () => props.autoOpenId,
+  (value) => {
+    if (value === null || value === undefined || value === '') return
+    const message = props.messages.find(item => item.id === value)
+    if (message && hasDetail(message) && !isOpen(message)) openIds.value = [...openIds.value, message.id]
+  },
+  { immediate: true },
+)
+
+const detailCount = (message) => message.detail?.steps?.length || 0
 
 const prompts = [
   { icon: 'square-plus', label: '创建待办：提交季度报告' },
@@ -37,15 +69,37 @@ const timeLabel = (value) => {
       </div>
     </div>
 
-    <div v-for="message in messages" :key="message.id" class="message" :class="`message--${message.role}`">
-      <span v-if="message.role === 'ai'" class="message__avatar">
-        <AppIcon name="sparkles" :size="12" />
-      </span>
-      <div class="message__bubble">
-        <p class="message__text">{{ message.text }}</p>
-        <span v-if="message.at" class="message__time">{{ timeLabel(message.at) }}</span>
+    <template v-for="message in messages" :key="message.id">
+      <div class="message" :class="`message--${message.role}`">
+        <span v-if="message.role === 'ai'" class="message__avatar">
+          <AppIcon name="sparkles" :size="12" />
+        </span>
+        <div class="message__bubble">
+          <p class="message__text">{{ message.text }}</p>
+          <span v-if="message.at" class="message__time">{{ timeLabel(message.at) }}</span>
+        </div>
       </div>
-    </div>
+
+      <div v-if="hasDetail(message)" class="message__detail">
+        <button
+          class="message__detail-toggle"
+          type="button"
+          :aria-expanded="isOpen(message)"
+          @click="toggle(message)"
+        >
+          <AppIcon
+            name="chevron-down"
+            :size="11"
+            class="message__detail-icon"
+            :class="{ 'message__detail-icon--open': isOpen(message) }"
+          />
+          任务详情{{ detailCount(message) ? ` · ${detailCount(message)} 步` : '' }}
+        </button>
+        <div v-if="isOpen(message)" class="message__detail-body">
+          <slot name="detail" :message="message" />
+        </div>
+      </div>
+    </template>
 
     <div v-if="questions.length" class="questions">
       <span class="questions__label">需要你补充</span>
@@ -180,6 +234,49 @@ const timeLabel = (value) => {
 
 .message--user .message__time {
   text-align: right;
+}
+
+/* 任务详情：挂在对应 AI 消息下方，默认折叠 */
+.message__detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding-left: calc(22px + var(--space-7));
+}
+
+.message__detail-toggle {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--space-4);
+  height: 24px;
+  padding: 0 var(--space-10);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius-full);
+  background: var(--color-bg-card);
+  font-size: var(--font-size-10);
+  color: var(--color-text-secondary);
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.message__detail-toggle:hover {
+  border-color: var(--color-brand);
+  background: var(--color-bg-input);
+  color: var(--color-brand);
+}
+
+.message__detail-icon {
+  transition: transform 0.15s ease;
+}
+
+.message__detail-icon--open {
+  transform: rotate(180deg);
+}
+
+.message__detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
 }
 
 .message__bubble--typing {

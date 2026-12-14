@@ -1,6 +1,7 @@
 <script setup>
 import { ref, watch } from 'vue'
 import AppModal from '@/components/ui/AppModal.vue'
+import DateField from '@/components/ui/DateField.vue'
 import { createEntry } from '@/api/entries'
 import { TODAY_KEY } from '@/utils/date'
 
@@ -62,7 +63,7 @@ async function save() {
     <div class="importer">
       <p class="importer__title">{{ entry?.title }}</p>
       <div class="importer__row">
-        <input v-model="date" class="importer__date" type="date" aria-label="安排日期" :disabled="busy" />
+        <DateField v-model="date" class="importer__date-field" :disabled="busy" placeholder="选择安排日期" block />
         <button class="button button--ghost" type="button" :disabled="busy || !date" @click="addDate">添加日期</button>
       </div>
       <div v-for="row in rows" :key="row.date">
@@ -122,6 +123,18 @@ async function save() {
 .importer__date:focus {
   outline: none;
   border-color: var(--color-border-selected);
+}
+
+.importer__date-field {
+  flex: 1;
+  min-width: 0;
+}
+
+.importer__date-field :deep(.date-field__trigger) {
+  width: 100%;
+  height: 32px;
+  border-radius: var(--radius-8);
+  font-size: var(--font-size-12);
 }
 
 .importer__existing {

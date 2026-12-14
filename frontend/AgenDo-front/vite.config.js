@@ -71,5 +71,12 @@ export default defineConfig(({ mode }) => {
         '@': fileURLToPath(new URL('./src', import.meta.url)),
       },
     },
+    server: {
+      // 固定绑定 IPv4 回环，避免只监听 ::1 导致 127.0.0.1 无法访问；
+      // 同时与后端 agendo.public-origin=http://127.0.0.1:5173 保持一致
+      host: '127.0.0.1',
+      port: 5173,
+      strictPort: true,
+    },
   }
 })

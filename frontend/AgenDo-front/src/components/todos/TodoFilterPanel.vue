@@ -1,13 +1,13 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import DateField from '@/components/ui/DateField.vue'
 
 const props = defineProps({
   priority: { type: Array, default: () => [] },
   status: { type: Array, default: () => [] },
   time: { type: String, default: 'all' },
   customDate: { type: String, default: '' },
-  customDateLabel: { type: String, default: '' },
 })
 
 const emit = defineEmits([
@@ -48,26 +48,9 @@ const toggleMulti = (field, selected, value) => {
   emit(`update:${field}`, next)
 }
 
-const dateLabel = computed(() =>
-  props.time === 'custom' && props.customDate ? props.customDateLabel || props.customDate : '自定义日期',
-)
-
-const dateInput = ref(null)
-
-const openDatePicker = () => {
-  if (dateInput.value?.showPicker) dateInput.value.showPicker()
-  else dateInput.value?.click()
-}
-
-const handleDateChange = (event) => {
-  const value = event.target.value
-  if (value) {
-    emit('update:customDate', value)
-    emit('update:time', 'custom')
-  } else {
-    emit('update:customDate', '')
-    emit('update:time', 'all')
-  }
+const handleCustomDate = (value) => {
+  emit('update:customDate', value)
+  emit('update:time', value ? 'custom' : 'all')
 }
 </script>
 
@@ -158,24 +141,12 @@ const handleDateChange = (event) => {
           >
             {{ option.label }}
           </button>
-          <button
-            class="chip chip--date"
-            :class="{ 'chip--active': time === 'custom' }"
-            type="button"
-            :aria-label="`自定义日期：${dateLabel}`"
-            @click="openDatePicker"
-          >
-            <AppIcon name="calendar" :size="11" />
-            {{ dateLabel }}
-          </button>
-          <input
-            ref="dateInput"
-            class="todo-filter__date-input"
-            type="date"
-            :value="customDate"
-            tabindex="-1"
-            aria-hidden="true"
-            @change="handleDateChange"
+          <DateField
+            class="todo-filter__date"
+            :class="{ 'todo-filter__date--active': time === 'custom' }"
+            :model-value="customDate"
+            placeholder="自定义日期"
+            @update:model-value="handleCustomDate"
           />
         </div>
       </div>
@@ -287,26 +258,41 @@ const handleDateChange = (event) => {
   color: var(--color-text-inverse);
 }
 
-.chip--date {
-  border: 1px dashed var(--color-border-input);
+.todo-filter :deep(.date-field) {
+  margin-left: 0;
+}
+
+.todo-filter :deep(.date-field__trigger) {
+  min-width: 0;
+  height: 24px;
+  gap: var(--space-4);
+  padding: 0 var(--space-8);
+  border-style: dashed;
+  border-radius: var(--radius-full);
   background: transparent;
+  font-size: var(--font-size-11);
   color: var(--color-text-secondary);
 }
 
-.chip--date.chip--active {
+.todo-filter :deep(.date-field__icon) {
+  width: 11px;
+  height: 11px;
+}
+
+.todo-filter__date--active :deep(.date-field__trigger) {
   border-style: solid;
   border-color: var(--color-brand);
   background: var(--color-brand);
   color: var(--color-text-inverse);
 }
 
-.todo-filter__date-input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  border: 0;
-  opacity: 0;
-  pointer-events: none;
+.todo-filter__date--active :deep(.date-field__trigger:hover) {
+  border-color: var(--color-brand-hover);
+  background: var(--color-brand-hover);
+  color: var(--color-text-inverse);
+}
+
+.todo-filter__date--active :deep(.date-field__icon) {
+  color: var(--color-text-inverse);
 }
 </style>

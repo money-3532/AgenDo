@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import lottie from 'lottie-web/build/player/lottie_light'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BrandLogo from '@/components/ui/BrandLogo.vue'
+import SelectField from '@/components/ui/SelectField.vue'
 import { login } from '@/api'
 import { accountCapabilities } from '@/api/accounts'
 import AccountVerificationForm from '@/components/AccountVerificationForm.vue'
@@ -26,6 +27,7 @@ const mode = computed(() =>
   route.name === 'register' ? 'REGISTER' : route.name === 'reset-password' ? 'RESET' : '',
 )
 const labels = { username: '用户名', email: '邮箱', phone: '手机号' }
+const methodOptions = Object.entries(labels).map(([value, label]) => ({ value, label }))
 const canVerify = computed(() => capabilities.value.email || capabilities.value.phone)
 
 onMounted(async () => {
@@ -127,10 +129,7 @@ const submit = async () => {
           <label class="field">
             <span class="field__label">登录方式</span>
             <span class="field__select">
-              <select v-model="method" class="field__select-input" @change="identifier = ''">
-                <option v-for="(label, key) in labels" :key="key" :value="key">{{ label }}</option>
-              </select>
-              <AppIcon name="chevron-down" :size="14" class="field__select-arrow" />
+              <SelectField v-model="method" :options="methodOptions" block @change="identifier = ''" />
             </span>
           </label>
           <label class="field">
@@ -347,9 +346,11 @@ const submit = async () => {
   background: var(--color-bg-card);
 }
 
-.field__select-input {
-  appearance: none;
-  -webkit-appearance: none;
+.field__select :deep(.select-field) {
+  width: 100%;
+}
+
+.field__select :deep(.select-field__trigger) {
   width: 100%;
   height: 100%;
   padding: 0 var(--space-32) 0 var(--space-14);
@@ -357,17 +358,13 @@ const submit = async () => {
   border-radius: inherit;
   background: transparent;
   font-size: var(--font-size-13);
-  color: var(--color-text-primary);
-  cursor: pointer;
-  outline: none;
 }
 
-.field__select-input option {
-  background: var(--color-bg-card);
-  color: var(--color-text-primary);
+.field__select :deep(.select-field__trigger:hover) {
+  background: transparent;
 }
 
-.field__select-arrow {
+.field__select :deep(.select-field__icon) {
   position: absolute;
   right: var(--space-14);
   color: var(--color-text-secondary);

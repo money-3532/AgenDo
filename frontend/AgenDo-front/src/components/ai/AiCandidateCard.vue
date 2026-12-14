@@ -1,5 +1,8 @@
 <script setup>
 import { computed } from 'vue'
+import DateField from '@/components/ui/DateField.vue'
+import SelectField from '@/components/ui/SelectField.vue'
+import TimeField from '@/components/ui/TimeField.vue'
 import { useAiStore } from '@/stores/ai'
 
 const props = defineProps({
@@ -19,6 +22,7 @@ const optionsFor = (field) => {
   if (field.key === 'action' && candidate.value?.action !== 'TODO_SET_STATE') return null
   return enums[field.key] || null
 }
+const selectOptionsFor = (field) => (optionsFor(field) || []).map(([value, label]) => ({ value, label }))
 const isDate = (field) => ['date', 'deadline'].includes(field.key)
 const isTime = (field) => ['startTime', 'endTime'].includes(field.key)
 const isLong = (field) => ['description', 'body', 'changes'].includes(field.key)
@@ -67,17 +71,21 @@ const setSelected = (value) => {
           type="checkbox"
           :disabled="disabled"
         />
-        <select v-else-if="optionsFor(field)" v-model="field.value" :disabled="disabled">
-          <option v-for="[value, label] in optionsFor(field)" :key="value" :value="value">{{ label }}</option>
-        </select>
+        <SelectField
+          v-else-if="optionsFor(field)"
+          v-model="field.value"
+          :options="selectOptionsFor(field)"
+          :disabled="disabled"
+          block
+        />
         <textarea
           v-else-if="field.kind === 'json' || isLong(field)"
           v-model="field.value"
           rows="3"
           :disabled="disabled"
         ></textarea>
-        <input v-else-if="isDate(field)" v-model="field.value" type="date" :disabled="disabled" />
-        <input v-else-if="isTime(field)" v-model="field.value" type="time" :disabled="disabled" />
+        <DateField v-else-if="isDate(field)" v-model="field.value" :disabled="disabled" block />
+        <TimeField v-else-if="isTime(field)" v-model="field.value" :disabled="disabled" block />
         <input v-else v-model="field.value" type="text" :disabled="disabled" />
       </label>
     </div>
@@ -183,6 +191,29 @@ const setSelected = (value) => {
 .candidate__field input[type='checkbox'] {
   width: auto;
   margin-top: var(--space-7);
+}
+
+.candidate__field :deep(.select-field),
+.candidate__field :deep(.date-field),
+.candidate__field :deep(.time-field) {
+  width: 100%;
+  margin-left: 0;
+}
+
+.candidate__field :deep(.select-field__trigger),
+.candidate__field :deep(.date-field__trigger),
+.candidate__field :deep(.time-field__trigger) {
+  height: 26px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-6);
+  font-size: var(--font-size-10);
+}
+
+.candidate__field :deep(.select-field__icon),
+.candidate__field :deep(.date-field__icon),
+.candidate__field :deep(.time-field__icon) {
+  width: 11px;
+  height: 11px;
 }
 
 .candidate__field textarea {

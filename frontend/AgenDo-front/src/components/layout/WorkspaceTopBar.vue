@@ -1,6 +1,9 @@
 <script setup>
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AppModal from '@/components/ui/AppModal.vue'
+import DateField from '@/components/ui/DateField.vue'
+import SelectField from '@/components/ui/SelectField.vue'
+import HintRotator from '@/components/layout/HintRotator.vue'
 import { dismissNotification, getCurrentUser, getNotifications, markNotificationRead, refKey, searchEntries } from '@/api'
 import { onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -12,6 +15,7 @@ const emit = defineEmits(['open-entry'])
 defineProps({
   title: { type: String, default: '我的日程' },
   hint: { type: String, default: '' },
+  hints: { type: Array, default: () => [] },
   search: { type: String, default: '搜索日程、待办与备忘' },
 })
 
@@ -31,6 +35,8 @@ const pushBusy = ref(false)
 const actionId = ref('')
 const typeValues = [['', '全部事项'], ['TODO', '待办'], ['CALENDAR_EVENT', '普通日程'], ['CALENDAR_SERIES', '重复日程'], ['NOTE', '备忘']]
 const stateValues = [['', '全部状态'], ['OPEN', '待处理'], ['OVERDUE', '已逾期'], ['COMPLETED', '已完成'], ['CANCELED', '已取消']]
+const typeOptions = typeValues.map(([value, label]) => ({ value, label }))
+const stateOptions = stateValues.map(([value, label]) => ({ value, label }))
 const pushSupported = canUsePush()
 
 function changeType() {
@@ -142,7 +148,8 @@ const openResult = async (item) => {
   <header class="topbar">
     <div class="topbar__titles">
       <h1 class="topbar__title">{{ title }}</h1>
-      <p v-if="hint" class="topbar__hint">{{ hint }}</p>
+      <HintRotator v-if="hints.length" :sentences="hints" />
+      <p v-else-if="hint" class="topbar__hint">{{ hint }}</p>
     </div>
 
     <div class="topbar__tools">
@@ -158,14 +165,14 @@ const openResult = async (item) => {
     <form v-if="dialog === '搜索结果'" class="resource-form" @submit.prevent="submitSearch">
       <label>关键词 <input v-model="keyword" type="search" maxlength="200" /></label>
       <label>类型
-        <select v-model="lookup.type" @change="changeType"><option v-for="[value, label] in typeValues" :key="value" :value="value">{{ label }}</option></select>
+        <SelectField v-model="lookup.type" :options="typeOptions" @change="changeType" />
       </label>
       <label v-if="!lookup.type || lookup.type === 'TODO'">待办状态
-        <select v-model="lookup.status"><option v-for="[value, label] in stateValues" :key="value" :value="value">{{ label }}</option></select>
+        <SelectField v-model="lookup.status" :options="stateOptions" />
       </label>
       <template v-if="lookup.type !== 'NOTE'">
-        <label>起始日期 <input v-model="lookup.from" type="date" /></label>
-        <label>结束日期 <input v-model="lookup.to" type="date" :min="lookup.from || undefined" /></label>
+        <label>起始日期 <DateField v-model="lookup.from" /></label>
+        <label>结束日期 <DateField v-model="lookup.to" :min="lookup.from" /></label>
       </template>
       <button class="resource-button" :disabled="loading">搜索</button>
     </form>

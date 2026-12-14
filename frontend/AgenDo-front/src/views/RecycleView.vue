@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import { changeRecycle, getRelations, listRecycle, resourceTypes } from '@/api/resources'
 import { refKey } from '@/api'
@@ -26,6 +27,11 @@ async function run(action) {
   busy.value = true
   error.value = ''
   try { await action() } catch (failure) { error.value = failure.message } finally { busy.value = false }
+}
+function switchType(value) {
+  if (type.value === value || busy.value) return
+  type.value = value
+  run(load)
 }
 function restore(item) {
   return run(async () => {
@@ -66,16 +72,31 @@ onMounted(() => run(load))
 <template>
   <AppLayout>
     <section class="resource-panel">
-      <div class="resource-toolbar">
-        <label>条目类型
-          <select v-model="type" :disabled="busy" @change="run(load)">
-            <option v-for="[value, label] in resourceTypes" :key="value" :value="value">{{ label }}</option>
-          </select>
-        </label>
-        <button class="resource-button" type="button" :disabled="busy" @click="run(load)">重新读取</button>
+      <div class="recycle-head">
+        <div class="recycle-types" role="group" aria-label="条目类型">
+          <button
+            v-for="[value, label] in resourceTypes"
+            :key="value"
+            class="recycle-types__chip"
+            :class="{ 'recycle-types__chip--active': type === value }"
+            type="button"
+            :aria-pressed="type === value"
+            :disabled="busy"
+            @click="switchType(value)"
+          >
+            {{ label }}
+          </button>
+        </div>
+        <button class="recycle-refresh" type="button" :disabled="busy" @click="run(load)">
+          <AppIcon name="refresh-cw" :size="13" />
+          <span>重新读取</span>
+        </button>
       </div>
       <p v-if="error && !pendingPurge" role="alert">{{ error }}</p>
-      <p v-if="!list.length && !busy">此类型暂无回收项</p>
+      <div v-if="!list.length && !busy" class="recycle-empty">
+        <span class="recycle-empty__icon"><AppIcon name="trash" :size="16" /></span>
+        <span>此类型暂无回收项</span>
+      </div>
       <ul class="resource-list">
         <li v-for="item in list" :key="item.id">
           <span>{{ item.title }} · {{ new Date(item.deletedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) }}
@@ -97,3 +118,99 @@ onMounted(() => run(load))
 </template>
 
 <style src="@/styles/resource-panel.css"></style>
+
+<style scoped>
+.recycle-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  padding-bottom: var(--space-16);
+  margin-bottom: var(--space-8);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.recycle-types {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-10);
+  background: var(--color-view-switch-bg);
+}
+
+.recycle-types__chip {
+  height: 26px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-7);
+  font-size: var(--font-size-11);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.recycle-types__chip:hover:not(:disabled):not(.recycle-types__chip--active) {
+  background: var(--color-bg-card);
+  color: var(--color-text-primary);
+}
+
+.recycle-types__chip--active {
+  background: var(--color-bg-card);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-strong);
+}
+
+.recycle-types__chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.recycle-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  height: 30px;
+  padding: 0 var(--space-12);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius-7);
+  background: var(--color-bg-card);
+  font-size: var(--font-size-11);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.recycle-refresh:hover:not(:disabled) {
+  border-color: var(--color-brand);
+  background: var(--color-bg-input);
+  color: var(--color-brand);
+}
+
+.recycle-refresh:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.recycle-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-10);
+  padding: var(--space-48) 0;
+  font-size: var(--font-size-12);
+  color: var(--color-text-muted);
+}
+
+.recycle-empty__icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-full);
+  background: var(--color-chip-neutral-bg);
+  color: var(--color-text-muted);
+}
+</style>

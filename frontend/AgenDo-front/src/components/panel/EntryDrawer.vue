@@ -1,6 +1,9 @@
 <script setup>
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import DateField from '@/components/ui/DateField.vue'
+import SelectField from '@/components/ui/SelectField.vue'
+import TimeField from '@/components/ui/TimeField.vue'
 import { checkEventConflicts, changeTodoState, readEntry } from '@/api/entries'
 import { formatTime, TODAY_KEY } from '@/utils/date'
 import { entryTypeLabel } from '@/utils/tags'
@@ -31,7 +34,32 @@ const priorities = [
 const scopeOptions = [
   ['THIS', '仅本次'], ['THIS_AND_FOLLOWING', '本次及以后'], ['ENTIRE_SERIES', '整个系列'],
 ]
+const deadlineOptions = [
+  { value: 'NONE', label: '无截止' }, { value: 'DATE', label: '仅日期' }, { value: 'DATETIME', label: '精确时间' },
+]
+const todoReminderOptions = [
+  { value: 'ENABLED', label: '启用' }, { value: 'PAUSED', label: '暂停' }, { value: 'CLOSED', label: '关闭' },
+]
+const scopeFieldOptions = [
+  { value: '', label: '请选择', disabled: true },
+  ...scopeOptions.map(([value, label]) => ({ value, label })),
+]
+const reminderDayOptions = [{ value: 0, label: '当天' }, { value: 1, label: '前一天' }]
 const series = computed(() => props.entry?.id.startsWith('series:'))
+const recurrenceOptions = computed(() => [
+  ...(series.value ? [] : [{ value: 'NONE', label: '不重复' }]),
+  { value: 'DAILY', label: '每天' }, { value: 'WEEKLY', label: '每周' }, { value: 'MONTHLY', label: '每月' },
+])
+const eventReminderOptions = computed(() => {
+  if (draft.allDay) {
+    return [{ value: 'NONE', label: '关闭' }, { value: 'ALL_DAY_AT_TIME', label: '指定时间' }]
+  }
+  return [
+    { value: 'NONE', label: '关闭' },
+    ...[5, 15, 30, 60].map(minutes => ({ value: String(minutes), label: `提前 ${minutes} 分钟` })),
+    { value: 'BEFORE_DAYS', label: '提前一天' },
+  ]
+})
 const isTodo = computed(() => props.entry?.type === 'todo')
 const typeIcon = computed(() => isTodo.value ? 'square-check' : props.entry?.type === 'note' ? 'notebook-pen' : 'calendar')
 const headTitle = computed(() => (props.entry?.id === 'draft' ? '新建' : '编辑') + entryTypeLabel(props.entry?.type))
@@ -40,6 +68,14 @@ const relatedItems = computed(() => (props.entry?.related_refs ?? [])
   .filter(item => item.type !== props.entry?.type)
   .map(item => ({ ...item, refType: item.type })))
 const statusLabel = computed(() => ({ COMPLETED: '已完成', CANCELED: '已取消', OVERDUE: '已逾期', OPEN: '待处理' })[status.value])
+const resumeDate = computed({
+  get: () => draft.resumeAt?.slice(0, 10) || '',
+  set: (value) => { draft.resumeAt = `${value}T${draft.resumeAt?.slice(11, 16) || '09:00'}` },
+})
+const resumeTime = computed({
+  get: () => draft.resumeAt?.slice(11, 16) || '09:00',
+  set: (value) => { draft.resumeAt = `${draft.resumeAt?.slice(0, 10) || TODAY_KEY}T${value}` },
+})
 let originalRecurrence
 let originalReminder
 let originalResumeAt
@@ -269,70 +305,65 @@ function reload() {
         </section>
 
         <section v-if="entry.type !== 'note'" class="rules">
-          <button class="rules__head" type="button" @click="timeOpen = !timeOpen">时间规则</button>
+          <button class="rules__head" type="button" @click="timeOpen = !timeOpen">
+            <span>时间规则</span>
+            <AppIcon :name="timeOpen ? 'chevron-up' : 'chevron-down'" :size="13" />
+          </button>
           <div v-if="timeOpen" class="rules__list">
             <label v-if="isTodo" class="rule">截止形式
-              <select v-model="draft.deadline" class="rule__select">
-                <option value="NONE">无截止</option><option value="DATE">仅日期</option><option value="DATETIME">精确时间</option>
-              </select>
+              <SelectField v-model="draft.deadline" :options="deadlineOptions" />
             </label>
-            <label v-else class="rule"><input v-model="draft.allDay" type="checkbox" @change="draft.eventReminder = 'NONE'" /> 全天日程</label>
+            <label v-else class="rule rule--check"><input v-model="draft.allDay" type="checkbox" @change="draft.eventReminder = 'NONE'" /> 全天日程</label>
             <label v-if="!isTodo || draft.deadline !== 'NONE'" class="rule">日期
-              <input v-model="draft.date" class="rule__input" type="date" />
+              <DateField v-model="draft.date" />
             </label>
             <label v-if="isTodo ? draft.deadline === 'DATETIME' : !draft.allDay" class="rule">
-              {{ isTodo ? '截止时间' : '开始时间' }} <input v-model="draft.start" class="rule__input" type="time" />
+              {{ isTodo ? '截止时间' : '开始时间' }}
+              <TimeField v-model="draft.start" />
             </label>
             <label v-if="!isTodo && !draft.allDay" class="rule">结束时间
-              <input v-model="draft.end" class="rule__input" type="time" />
+              <TimeField v-model="draft.end" />
             </label>
             <template v-if="isTodo">
               <label class="rule">截止提醒
-                <select v-model="draft.todoReminder" class="rule__select">
-                  <option value="ENABLED">启用</option><option value="PAUSED">暂停</option><option value="CLOSED">关闭</option>
-                </select>
+                <SelectField v-model="draft.todoReminder" :options="todoReminderOptions" />
               </label>
               <label v-if="draft.todoReminder === 'PAUSED'" class="rule">恢复时间（北京时间）
-                <input v-model="draft.resumeAt" class="rule__input" type="datetime-local" />
+                <span class="rule__pair">
+                  <DateField v-model="resumeDate" />
+                  <TimeField v-model="resumeTime" />
+                </span>
               </label>
               <p v-if="entry.detail?.reminder?.mode === 'PAUSED' && entry.detail?.effectiveReminderMode === 'ENABLED'">暂停已结束，提醒已恢复。</p>
             </template>
             <template v-else>
               <label v-if="series" class="rule">操作范围
-                <select v-model="draft.scope" class="rule__select">
-                  <option disabled value="">请选择</option>
-                  <option v-for="[value, label] in scopeOptions" :key="value" :value="value">{{ label }}</option>
-                </select>
+                <SelectField v-model="draft.scope" :options="scopeFieldOptions" />
               </label>
               <p v-if="series && draft.scope === 'ENTIRE_SERIES'">修改保留已发生的日程，移入回收箱会包含整个系列。</p>
               <label v-if="entry.id === 'draft' || series" class="rule">重复
-                <select v-model="draft.recurrence" class="rule__select" @change="setRecurrenceDefaults" :disabled="series && (!draft.scope || draft.scope === 'THIS')">
-                  <option v-if="!series" value="NONE">不重复</option><option value="DAILY">每天</option>
-                  <option value="WEEKLY">每周</option><option value="MONTHLY">每月</option>
-                </select>
+                <SelectField
+                  v-model="draft.recurrence"
+                  :options="recurrenceOptions"
+                  :disabled="series && (!draft.scope || draft.scope === 'THIS')"
+                  @change="setRecurrenceDefaults"
+                />
               </label>
               <fieldset v-if="draft.recurrence === 'WEEKLY'" :disabled="series && (!draft.scope || draft.scope === 'THIS')">
                 <legend>每周重复的星期</legend>
-                <label v-for="(day, index) in weekdays" :key="day"><input v-model="draft.weekdays" type="checkbox" :value="index + 1" /> 周{{ day }} </label>
+                <label v-for="(day, index) in weekdays" :key="day">
+                  <input v-model="draft.weekdays" type="checkbox" :value="index + 1" /> <span>周{{ day }}</span>
+                </label>
               </fieldset>
               <label v-if="draft.recurrence === 'MONTHLY'" class="rule">每月重复日期
                 <input v-model.number="draft.monthDay" class="rule__input" type="number" min="1" max="31" :disabled="series && (!draft.scope || draft.scope === 'THIS')" />
               </label>
               <label class="rule">日程提醒
-                <select v-model="draft.eventReminder" class="rule__select">
-                  <option value="NONE">关闭</option>
-                  <option v-if="draft.allDay" value="ALL_DAY_AT_TIME">指定时间</option>
-                  <template v-else>
-                    <option v-for="minutes in [5, 15, 30, 60]" :key="minutes" :value="String(minutes)">提前 {{ minutes }} 分钟</option>
-                    <option value="BEFORE_DAYS">提前一天</option>
-                  </template>
-                </select>
+                <SelectField v-model="draft.eventReminder" :options="eventReminderOptions" />
               </label>
               <div v-if="draft.allDay && draft.eventReminder === 'ALL_DAY_AT_TIME'" class="rule">
-                <select v-model="draft.reminderDay" class="rule__select" aria-label="提醒日期">
-                  <option :value="0">当天</option><option :value="1">前一天</option>
-                </select>
-                <input v-model="draft.reminderTime" class="rule__input" type="time" aria-label="提醒时间" />
+                <SelectField v-model="draft.reminderDay" :options="reminderDayOptions" />
+                <TimeField v-model="draft.reminderTime" />
               </div>
             </template>
           </div>
@@ -405,8 +436,8 @@ function reload() {
 
       <div v-if="error || conflict" class="drawer__message" role="status">
         {{ error || conflict }}
-        <button v-if="stale" type="button" :disabled="busy" @click="reload">重新读取</button>
-        <button v-else-if="conflict" type="button" :disabled="busy" @click="submit(true)">仍然保存</button>
+        <button v-if="stale" class="drawer__message-action" type="button" :disabled="busy" @click="reload">重新读取</button>
+        <button v-else-if="conflict" class="drawer__message-action drawer__message-action--primary" type="button" :disabled="busy" @click="submit(true)">仍然保存</button>
       </div>
       <footer class="drawer__foot">
         <button class="drawer__delete" type="button" v-if="entry.id !== 'draft'" aria-label="移入回收箱" title="移入回收箱" :disabled="busy" @click="remove">
@@ -421,7 +452,61 @@ function reload() {
 </template>
 
 <style scoped>
-.drawer__message { padding: 8px 16px; overflow-wrap: anywhere; }
+.drawer__message {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+  margin: 0 var(--space-20) var(--space-12);
+  padding: var(--space-10) var(--space-12);
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-brand);
+  border-radius: var(--radius-8);
+  background: var(--color-bg-input);
+  font-size: var(--font-size-11);
+  line-height: var(--line-height-base);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.drawer__message-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 var(--space-12);
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  background: var(--color-ai-button-bg);
+  font-size: var(--font-size-10);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-ai-button-text);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.drawer__message-action:hover:not(:disabled) {
+  border-color: var(--color-border-selected);
+  background: var(--color-bg-active);
+  color: var(--color-text-strong);
+}
+
+.drawer__message-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.drawer__message-action--primary {
+  background: var(--color-brand);
+  color: var(--color-text-inverse);
+}
+
+.drawer__message-action--primary:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--color-brand-hover);
+  color: var(--color-text-inverse);
+}
+
 .drawer-root {
   position: fixed;
   inset: 0;
@@ -548,11 +633,27 @@ function reload() {
 }
 
 .done-toggle {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: var(--space-5);
+  height: 22px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-full);
+  background: var(--color-ai-button-bg);
   font-size: var(--font-size-10);
-  color: var(--color-text-secondary);
+  color: var(--color-ai-button-text);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.done-toggle:hover:not(:disabled) {
+  background: var(--color-brand);
+  color: var(--color-text-inverse);
+}
+
+.done-toggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .done-toggle__box {
@@ -592,12 +693,14 @@ function reload() {
   justify-content: center;
   width: 26px;
   height: 26px;
-  border-radius: var(--radius-5);
+  border-radius: var(--radius-6);
   color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
 }
 
 .rich__tool:hover {
-  background: var(--color-bg-page);
+  background: var(--color-bg-active);
   color: var(--color-text-primary);
 }
 
@@ -649,13 +752,77 @@ function reload() {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-6);
   font-size: var(--font-size-11);
   font-weight: var(--font-weight-medium);
   color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.rules__head:hover {
+  color: var(--color-text-primary);
 }
 
 .rules__list p, .rules__list fieldset { font-size: var(--font-size-11); color: var(--color-text-secondary); }
-.rules__list fieldset { border: 1px solid var(--color-border); border-radius: var(--radius-7); padding: var(--space-6); }
+.rules__list fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-10);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-10);
+}
+
+.rules__list fieldset legend {
+  padding: 0 var(--space-4);
+  margin-bottom: var(--space-2);
+  font-size: var(--font-size-10);
+  color: var(--color-text-muted);
+}
+
+.rules__list fieldset label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 var(--space-10);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius-full);
+  background: var(--color-bg-input);
+  font-size: var(--font-size-11);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.rules__list fieldset label:hover {
+  border-color: var(--color-border-selected);
+  background: var(--color-bg-card);
+}
+
+.rules__list fieldset label:has(input:checked) {
+  border-color: var(--color-brand);
+  background: var(--color-brand);
+  color: var(--color-text-inverse);
+}
+
+.rules__list fieldset label:has(input:focus-visible) {
+  border-color: var(--color-brand);
+}
+
+.rules__list fieldset input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.rules__list fieldset:disabled label {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
 
 .rules__list {
   display: flex;
@@ -684,6 +851,17 @@ function reload() {
   color: var(--color-text-secondary);
 }
 
+.rule--check {
+  cursor: pointer;
+}
+
+.rule--check input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--color-brand);
+  cursor: pointer;
+}
+
 .rule__label {
   font-size: var(--font-size-11);
   color: var(--color-text-secondary);
@@ -692,54 +870,36 @@ function reload() {
 .rule__input {
   height: 30px;
   margin-left: auto;
-  padding: 0 var(--space-9);
+  padding: 0 var(--space-8) 0 var(--space-10);
   border: 1px solid var(--color-border-input);
   border-radius: var(--radius-7);
   font-size: var(--font-size-11);
   color: var(--color-text-primary);
+  background: var(--color-bg-input);
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.rule__input:hover {
+  border-color: var(--color-border-selected);
   background: var(--color-bg-card);
-  cursor: pointer;
 }
 
 .rule__input:focus {
   outline: none;
   border-color: var(--color-brand);
+  background: var(--color-bg-card);
 }
 
-.rule__time-range {
+.rule__pair {
   display: flex;
   align-items: center;
   gap: var(--space-6);
   margin-left: auto;
 }
 
-.rule__time-range .rule__input {
-  margin-left: 0;
-  padding: 0 var(--space-6);
-}
-
 .rule__time-sep {
   font-size: var(--font-size-11);
   color: var(--color-text-muted);
-}
-
-.rule__select {
-  height: 30px;
-  min-width: 120px;
-  margin-left: auto;
-  padding: 0 var(--space-8);
-  border: 1px solid var(--color-border-input);
-  border-radius: var(--radius-7);
-  font-size: var(--font-size-11);
-  color: var(--color-text-primary);
-  background: var(--color-bg-card);
-  cursor: pointer;
-  appearance: auto;
-}
-
-.rule__select:focus {
-  outline: none;
-  border-color: var(--color-brand);
 }
 
 .linked {
@@ -795,20 +955,28 @@ function reload() {
 }
 
 .priority__chip {
-  padding: var(--space-4) var(--space-10);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-5);
-  background: var(--color-bg-card);
+  height: 26px;
+  padding: 0 var(--space-12);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius-full);
+  background: var(--color-bg-input);
   font-size: var(--font-size-11);
   color: var(--color-text-secondary);
   cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.priority__chip:hover {
+  border-color: var(--color-border-selected);
+  background: var(--color-bg-card);
+  color: var(--color-text-primary);
 }
 
 .priority__chip--active {
   border-color: var(--color-brand);
-  background: #eef3f8;
+  background: var(--color-brand);
   font-weight: var(--font-weight-medium);
-  color: var(--color-brand);
+  color: var(--color-text-inverse);
 }
 
 .related {

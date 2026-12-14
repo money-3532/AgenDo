@@ -137,26 +137,45 @@ const newEntryLabel = computed(() => {
   return '新建日程'
 })
 
+/** 首页轮播句子：围绕时间安排、专注与任务推进 */
+const CALENDAR_HINTS = [
+  '把重要的事，放在合适的时间。',
+  '今天先做最难的那一件。',
+  '日程不是束缚，而是给重要的事留出位置。',
+  '一次只做一件事，做完再划掉。',
+  '计划赶不上变化，但计划让你看清变化了什么。',
+  '忙不等于有效，先分清轻重缓急。',
+  '提前十分钟，胜过迟到一分钟。',
+  '每划掉一件待办，都是在为自己腾出空间。',
+  '灵感会溜走，记下来才算真正拥有。',
+  '留白也是日程的一部分，别把一天排得太满。',
+]
+const TODO_HINTS = [
+  '把今天要完成的事，一件件划掉。',
+  '先完成，再完美。',
+  '小步推进，也比原地打转更接近目标。',
+]
+
 const page = computed(() => {
   if (navKey.value === 'library') return { title: '资料库' }
   if (navKey.value === 'recycle') return { title: '回收箱' }
   if (navKey.value === 'todos') {
     return {
       title: '待办中心',
-      hint: '把今天要完成的事，一件件划掉。',
+      hints: TODO_HINTS,
       search: '搜索待办与笔记',
     }
   }
   if (navKey.value === 'notes') {
     return {
       title: '备忘笔记',
-      hint: '',
+      hints: [],
       search: '搜索日程、待办与备忘',
     }
   }
   return {
     title: '我的日程',
-    hint: '把重要的事，放在合适的时间。',
+    hints: CALENDAR_HINTS,
     search: '搜索日程、待办与备忘',
   }
 })
@@ -399,7 +418,7 @@ onMounted(() => Promise.all([ws.bootstrap().then(() => ai.loadHistory()), cal.lo
       <WorkspaceTopBar
         v-if="navKey !== 'notes'"
         :title="page.title"
-        :hint="page.hint"
+        :hints="page.hints || []"
         :search="page.search"
         @open-entry="openEntryResult"
       />

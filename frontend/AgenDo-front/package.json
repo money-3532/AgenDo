@@ -20,6 +20,7 @@
   "dependencies": {
     "lottie-web": "^5.13.0",
     "pinia": "^4.0.3",
+    "three": "^0.187.0",
     "vue": "^3.5.42",
     "vue-router": "^5.3.1"
   },
