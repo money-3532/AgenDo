@@ -13,7 +13,8 @@ export default defineConfig([
     files: ['**/*.{vue,js,mjs,jsx}'],
   },
 
-  globalIgnores(['**/dist/**', '**/dist-ssr/**', '**/coverage/**']),
+  // public 目录存放 Draco 等第三方压缩产物与静态资源，不参与代码检查，避免 --fix 破坏压缩文件
+  globalIgnores(['**/dist/**', '**/dist-ssr/**', '**/coverage/**', '**/public/**']),
 
   {
     languageOptions: {
