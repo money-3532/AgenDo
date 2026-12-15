@@ -10,6 +10,11 @@ import org.springframework.context.annotation.Configuration;
 @Configuration(proxyBeanMethods = false)
 public class TodoConfiguration {
     @Bean
+    TypedProvider<ReminderTitle> todoTitle(TodoService todos) {
+        return new TypedProvider<>(ResourceType.TODO, todos::reminderTitle);
+    }
+
+    @Bean
     TypedProvider<ReferenceOwner> todoReferences(TodoService todos) {
         return new TypedProvider<>(ResourceType.TODO, todos);
     }

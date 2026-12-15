@@ -36,6 +36,20 @@ public class CalendarReminderCoordinator implements ReminderEligibility, Calenda
         this.writers = writers;
     }
 
+    public java.util.Optional<String> reminderTitle(PosId owner, ReminderTarget target) {
+        if (target.target().type() == ResourceType.CALENDAR_SERIES) {
+            if (target.occurrenceNo().isEmpty()) return Optional.empty();
+            try {
+                return Optional.of(recurrence.read(owner, target.target().id(), target.occurrenceNo().get()).title());
+            } catch (Failure unavailable) {
+                if (unavailable.status() == 404) return Optional.empty();
+                throw unavailable;
+            }
+        }
+        return jdbc.query("SELECT title FROM calendar_event WHERE user_id=? AND id=? AND deleted_at IS NULL AND series_id IS NULL",
+                (row, index) -> row.getString(1), owner.toJdbc(), target.target().id().toJdbc()).stream().findFirst();
+    }
+
     @Override
     @Transactional
     public boolean check(PosId user, ReminderTarget target, ScheduleIntent intent) {

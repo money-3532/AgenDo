@@ -56,6 +56,19 @@ public class AgentAnalysisService implements AgentAnalysisApi {
                     if (action.isString() && candidate.path("draft").isObject()
                             && candidate.path("clientId").isString()) {
                         var approved = Action.valueOf(action.asString());
+                        if (approved == Action.TODO_CREATE || approved == Action.TODO_UPDATE) {
+                            var draft = candidate.path("draft");
+                            boolean create = approved == Action.TODO_CREATE;
+                            try {
+                                if (!java.util.Set.of("clientId", "action", "draft", "source").containsAll(candidate.propertyNames())
+                                        || (!create && !draft.propertyNames().equals(java.util.Set.of("id", "revision", "changes")))) {
+                                    return invalidTodo();
+                                }
+                                agendo.todo.api.TodoDraft.validate(create ? draft : draft.path("changes"), create);
+                            } catch (agendo.todo.api.TodoModuleApi.Failure invalid) {
+                                return invalidTodo();
+                            }
+                        }
                         var alternatives = search.alternatives(approved, candidate.path("draft").path("id").asString());
                         if (!alternatives.isEmpty()) {
                             String choices = alternatives.stream()
@@ -73,6 +86,10 @@ public class AgentAnalysisService implements AgentAnalysisApi {
         }
         return accepted.isEmpty() ? new Analysis("NO_ACTION", accepted, "没有可确认的操作")
                 : new Analysis("CANDIDATES", accepted, result.message());
+    }
+
+    private Analysis invalidTodo() {
+        return new Analysis("CLARIFICATION", json.createArrayNode(), "待办信息不完整，请核对标题、截止时间和说明后重新分析。");
     }
 
     private static final class SearchObservation {

@@ -664,8 +664,9 @@ class OperationRecoveryTest {
         }
     }
 
-    @Test
-    void f10WithActualModulesRetriesOnlyTheFailedCalendarBranch(@TempDir Path files) throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"DATE", "DATETIME"})
+    void f10WithActualModulesRetriesOnlyTheFailedCalendarBranch(String precision, @TempDir Path files) throws Exception {
         try (var application = PhaseTestContext.emptyMySql().start("--spring.profiles.active=integration",
                 "--agendo.files.root=" + files)) {
             var client = OperationConfirmationTest.client(application);
@@ -681,7 +682,9 @@ class OperationRecoveryTest {
                     Map.of("stepId", "save", "action", "ASSET_SAVE", "dependsOn", List.of(),
                             "args", Map.of("uploadId", staged.id().toString(), "inLibrary", true)),
                     Map.of("stepId", "todo", "action", "TODO_CREATE", "dependsOn", List.of(),
-                            "args", Map.of("title", "F10 release registration")),
+                            "args", Map.of("title", "F10 release registration", "description", "T01.pdf p.1",
+                                    "deadline", precision.equals("DATE") ? Map.of("type", precision, "date", "2099-12-03")
+                                            : Map.of("type", precision, "date", "2099-12-03", "time", "14:30"))),
                     Map.of("stepId", "event", "action", "CALENDAR_CREATE", "dependsOn", List.of(),
                             "args", Map.of("title", "F10 release event", "date", "2099-12-03", "allDay", true)),
                     relationStep("linkTodo", "todo"),
@@ -699,6 +702,12 @@ class OperationRecoveryTest {
             assertEquals(List.of("SUCCEEDED", "SUCCEEDED", "FAILED", "SUCCEEDED", "SKIPPED"), states(partial));
             String asset = partial.text("/steps/0/output/target/id");
             String todo = partial.text("/steps/1/output/target/id");
+            var stored = client.json("GET", "/todos/" + todo, null);
+            assertEquals("T01.pdf p.1", stored.text("/description"));
+            assertEquals(precision, stored.text("/deadline/type"));
+            assertEquals("2099-12-03", stored.text("/deadline/date"));
+            if (precision.equals("DATE")) assertTrue(stored.body().at("/deadline/time").isMissingNode());
+            else assertEquals("14:30", stored.text("/deadline/time"));
             String todoLinks = "/relations?type=TODO&id=" + todo;
             var kept = client.json("GET", todoLinks, null);
             assertEquals(1, kept.body().path("items").size());

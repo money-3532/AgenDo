@@ -55,6 +55,10 @@ public final class PhasePorts {
         void replace(SessionActor actor, ReminderTarget target, List<ScheduleIntent> future);
     }
 
+    public interface ReminderTitle {
+        Optional<String> read(PosId owner, ReminderTarget target);
+    }
+
     public interface ReminderEligibility {
         // In the caller's write transaction, lock the source before checking current eligibility.
         boolean check(PosId userId, ReminderTarget target, ScheduleIntent intent);

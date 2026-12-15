@@ -22,6 +22,149 @@ tags:
   - name: "操作治理"
   - name: "通知"
 paths:
+  "/account-capabilities":
+    get:
+      tags: ["会话"]
+      operationId: "accountCapabilities"
+      summary: "查询注册和验证码渠道"
+      description: "API-56。公开。"
+      security: []
+      responses:
+        "200":
+          description: "查询注册和验证码渠道成功"
+          content:
+            application/json:
+              schema: {type: object}
+  "/account-verifications":
+    post:
+      tags: ["会话"]
+      operationId: "issueVerification"
+      summary: "申请验证码"
+      description: "API-57。绑定时需要会话和 CSRF。必须提供同源 Origin，邮箱和手机号二选一。"
+      security: []
+      parameters:
+        - {name: Origin, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [purpose]
+              oneOf:
+                - required: [email]
+                - required: [phone]
+              properties:
+                email: {type: string, format: email}
+                phone: {type: string}
+                purpose: {type: string, enum: [REGISTER, RESET, BIND]}
+      responses:
+        "202":
+          description: "申请验证码成功"
+          content:
+            application/json:
+              schema: {type: object}
+  "/accounts":
+    post:
+      tags: ["会话"]
+      operationId: "registerAccount"
+      summary: "注册账号"
+      description: "API-58。公开。必须提供同源 Origin，邮箱和手机号二选一。"
+      security: []
+      parameters:
+        - {name: Origin, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [verificationId, code, username, password, confirmPassword]
+              oneOf:
+                - required: [email]
+                - required: [phone]
+              properties:
+                email: {type: string, format: email}
+                phone: {type: string}
+                verificationId: {type: string, format: uuid}
+                code: {type: string}
+                username: {type: string}
+                password: {type: string}
+                confirmPassword: {type: string}
+      responses:
+        "201":
+          description: "注册账号成功"
+          content:
+            application/json:
+              schema: {type: object}
+  "/password-resets":
+    post:
+      tags: ["会话"]
+      operationId: "resetPassword"
+      summary: "重置密码"
+      description: "API-59。公开。必须提供同源 Origin，邮箱和手机号二选一。"
+      security: []
+      parameters:
+        - {name: Origin, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [verificationId, code, password, confirmPassword]
+              oneOf:
+                - required: [email]
+                - required: [phone]
+              properties:
+                email: {type: string, format: email}
+                phone: {type: string}
+                verificationId: {type: string, format: uuid}
+                code: {type: string}
+                password: {type: string}
+                confirmPassword: {type: string}
+      responses:
+        "204":
+          description: "重置密码成功"
+  "/account/contact-bindings":
+    get:
+      tags: ["会话"]
+      operationId: "contactBindings"
+      summary: "读取绑定状态"
+      description: "API-60。会话。"
+      responses:
+        "200":
+          description: "读取绑定状态成功"
+          content:
+            application/json:
+              schema: {type: object}
+    post:
+      tags: ["会话"]
+      operationId: "bindContact"
+      summary: "绑定联系方式"
+      description: "API-61。会话 + CSRF。必须提供同源 Origin，邮箱和手机号二选一。"
+      parameters:
+        - {name: Origin, in: header, required: true, schema: {type: string}}
+        - {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [verificationId, code, currentPassword]
+              oneOf:
+                - required: [email]
+                - required: [phone]
+              properties:
+                email: {type: string, format: email}
+                phone: {type: string}
+                verificationId: {type: string, format: uuid}
+                code: {type: string}
+                currentPassword: {type: string}
+      responses:
+        "204":
+          description: "绑定联系方式成功"
   "/session":
     post:
       tags: ["会话"]
@@ -4348,7 +4491,7 @@ components:
           description: "已关闭"
         summary:
           type: "string"
-          description: "站内显示信息"
+          description: "站内显示提醒类型和当前账号可见的事项标题。事项不可用时只显示类型。"
         deliveries:
           type: "array"
           items:

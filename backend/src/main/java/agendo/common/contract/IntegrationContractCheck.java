@@ -61,8 +61,12 @@ final class IntegrationContractCheck implements ApplicationRunner {
                         .getContentAsString(StandardCharsets.UTF_8).split("\\R"))
                 .filter(line -> !line.isBlank())
                 .collect(Collectors.toSet());
-        if (expected.size() != 55 || !actual.equals(expected)) {
-            throw new IllegalStateException("API v1 route mappings do not match the 55 operations in OpenAPI");
+        if (!actual.equals(expected)) {
+            var missing = new java.util.TreeSet<>(expected);
+            missing.removeAll(actual);
+            var extra = new java.util.TreeSet<>(actual);
+            extra.removeAll(expected);
+            throw new IllegalStateException("API v1 missing=" + missing + ", extra=" + extra);
         }
     }
 }

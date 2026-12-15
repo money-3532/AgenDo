@@ -55,6 +55,7 @@ public class RocketReminderBroker implements SmartLifecycle {
         nextProducer.setNamesrvAddr(nameserver);
         nextProducer.setVipChannelEnabled(false);
         nextProducer.setRetryTimesWhenSendFailed(0);
+        nextConsumer.setConsumeFromWhere(org.apache.rocketmq.common.consumer.ConsumeFromWhere.CONSUME_FROM_FIRST_OFFSET);
         nextConsumer.setInstanceName(instance + "-consumer");
         nextConsumer.setNamesrvAddr(nameserver);
         nextConsumer.setVipChannelEnabled(false);
@@ -63,7 +64,10 @@ public class RocketReminderBroker implements SmartLifecycle {
             nextConsumer.registerMessageListener((MessageListenerConcurrently) (messages, context) -> {
                 try {
                     for (var message : messages) {
-                        RocketReminderTrigger.decode(message.getBody()).ifPresent(processor::process);
+                        RocketReminderTrigger.decode(message.getBody()).ifPresent(trigger -> {
+                            var result = processor.process(trigger);
+                            LOG.info("Reminder received topic={} key={} result={}", topic, message.getKeys(), result);
+                        });
                     }
                     return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
                 } catch (RuntimeException failure) {
@@ -111,6 +115,7 @@ public class RocketReminderBroker implements SmartLifecycle {
                 message.setDeliverTimeMs(trigger.scheduledAt().toEpochMilli());
                 if (active.send(message, SEND_TIMEOUT_MILLIS).getSendStatus() != SendStatus.SEND_OK) return;
                 schedules.markEnqueued(trigger);
+                LOG.info("Reminder published topic={} key={}", topic, message.getKeys());
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 return;

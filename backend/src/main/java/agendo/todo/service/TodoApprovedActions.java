@@ -26,7 +26,7 @@ public class TodoApprovedActions {
     public Todo create(SessionActor actor, Create command) {
         authorize(actor);
         var fields = command.fields();
-        if (!fields.isObject() || fields.has("links") || fields.has("newAssets")) throw invalid();
+        agendo.todo.api.TodoDraft.validate(fields, true);
         return todos.create(actor, new CreateTodoRequest(fields));
     }
 
@@ -35,6 +35,7 @@ public class TodoApprovedActions {
         if (!(command.changes() instanceof ObjectNode changes) || changes.isEmpty() || changes.has("revision")) {
             throw invalid();
         }
+        agendo.todo.api.TodoDraft.validate(changes, false);
         var fields = changes.deepCopy().put("revision", required(command.revision()).decimal());
         return todos.update(actor, required(command.id()), fields);
     }

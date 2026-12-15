@@ -53,7 +53,7 @@ public class AnalyzeInputController {
             return error(403, "CSRF_INVALID", "请刷新页面后重试");
         }
 
-        try {
+        try (var scope = org.slf4j.MDC.putCloseable("requestId", UUID.randomUUID().toString())) {
             if (!body.isObject() || !Set.of("interactionId", "prompt", "input").containsAll(body.propertyNames())
                     || !request.getParameterMap().isEmpty()) return invalid();
             var interaction = uuid(body.path("interactionId"));
@@ -62,7 +62,12 @@ public class AnalyzeInputController {
             var source = body.has("input") ? Optional.of(source(actor, interaction, body.path("input"))) : Optional.<ExtractedSource>empty();
             var provider = analysis.getIfAvailable();
             if (provider == null) return unavailable();
-            var result = provider.analyze(actor, prompt, source);
+            agendo.common.contract.PhasePorts.Analysis result;
+            try {
+                result = provider.analyze(actor, prompt, source);
+            } catch (IllegalStateException failure) {
+                return unavailable();
+            }
             if (result == null || result.candidates() == null || !result.candidates().isArray()
                     || !Set.of("NO_ACTION", "CANDIDATES", "CLARIFICATION").contains(result.kind())) {
                 return unavailable();
@@ -159,7 +164,8 @@ public class AnalyzeInputController {
 
     private static ResponseEntity<?> error(int status, String code, String message) {
         return ResponseEntity.status(status).header("Cache-Control", "no-store")
-                .body(Map.of("code", code, "message", message, "requestId", UUID.randomUUID().toString()));
+                .body(Map.of("code", code, "message", message, "requestId",
+                        Optional.ofNullable(org.slf4j.MDC.get("requestId")).orElseGet(() -> UUID.randomUUID().toString())));
     }
 
     private static final class InvalidText extends RuntimeException {}

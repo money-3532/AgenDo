@@ -1,5 +1,7 @@
 package agendo.todo.service;
 
+import static agendo.todo.api.TodoDraft.*;
+
 import agendo.common.contract.PhasePorts.CreateTodoRequest;
 import agendo.common.contract.PhasePorts.ListFilter;
 import agendo.common.contract.PhasePorts.Page;
@@ -40,12 +42,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import static agendo.todo.entity.Todo.BUSINESS_ZONE;
 
 @Service
 public class TodoService implements TodoModuleApi, ReminderEligibility {
-    private static final Set<String> PRIORITIES = Set.of("NORMAL", "URGENT", "IMPORTANT", "DEFERABLE");
     private static final String FIELDS = "id,revision,title,description,priority,status,reminder_control,resume_at,deadline_date,deadline_time";
     private static final String OVERDUE = "(deadline_date < ? OR (deadline_time IS NOT NULL AND TIMESTAMP(deadline_date,deadline_time) < ?))";
     private final TodoListCursor cursorCodec = new TodoListCursor();
@@ -146,6 +146,11 @@ public class TodoService implements TodoModuleApi, ReminderEligibility {
     private String cycle(PosId owner, PosId id) {
         return jdbc.queryForObject("SELECT deadline_cycle FROM todo WHERE user_id=? AND id=?", BigDecimal.class,
                 owner.toJdbc(), id.toJdbc()).toBigIntegerExact().toString();
+    }
+
+    public java.util.Optional<String> reminderTitle(PosId owner, ReminderTarget target) {
+        return jdbc.query("SELECT title FROM todo WHERE user_id=? AND id=? AND deleted_at IS NULL",
+                (row, index) -> row.getString(1), owner.toJdbc(), target.target().id().toJdbc()).stream().findFirst();
     }
 
     @Override
@@ -254,33 +259,6 @@ public class TodoService implements TodoModuleApi, ReminderEligibility {
         if (!current.revision().equals(expected)) {
             throw new Failure(409, "REVISION_CONFLICT", "待办已更新，请重新读取后再保存");
         }
-    }
-
-    private static String title(JsonNode input) {
-        var title = input.isString() ? input.asString().replaceAll("^ +| +$", "") : "";
-        if (title.isEmpty() || title.codePointCount(0, title.length()) > 200
-                || title.codePoints().anyMatch(Character::isISOControl)) {
-            throw new Failure(400, "INVALID_REQUEST", "请输入有效待办标题");
-        }
-        return title;
-    }
-
-    private static String description(JsonNode input) {
-        if (input.isMissingNode() || input.isNull()) return null;
-        var text = input.isString() ? input.asString().strip() : "";
-        if (text.isEmpty() || text.codePointCount(0, text.length()) > 4000
-                || text.codePoints().anyMatch(ch -> Character.isISOControl(ch) && ch != '\n' && ch != '\t' && ch != '\r')) {
-            throw new Failure(400, "INVALID_REQUEST", "请输入有效待办描述");
-        }
-        return text;
-    }
-
-    private static String priority(JsonNode input) {
-        var text = input.asString("");
-        if (!input.isString() || !PRIORITIES.contains(text)) {
-            throw new Failure(400, "INVALID_REQUEST", "待办优先级无效");
-        }
-        return text;
     }
 
     private static PosId revision(JsonNode fields) {
