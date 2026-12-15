@@ -1,6 +1,6 @@
 <script setup>
 import DayCell from './DayCell.vue'
-import { onBeforeUnmount, ref } from 'vue'
+import { nextTick, onBeforeUnmount, ref } from 'vue'
 import { WEEKDAY_LABELS } from '@/utils/date'
 
 defineProps({
@@ -27,9 +27,14 @@ const onWheel = (event) => {
   const items = cell?.querySelector('.day-cell__items')
   if (items && items.scrollHeight > items.clientHeight) return
 
-  // 窗口过矮导致月历出现纵向滚动时，滚轮用于滚动查看，不再翻月
+  // 窗口过矮、月历出现纵向滚动时：仅在滚到边界后继续滚才翻月，其余交给浏览器滚动查看
   const body = bodyRef.value
-  if (body && body.scrollHeight > body.clientHeight) return
+  if (body && body.scrollHeight > body.clientHeight) {
+    const atTop = body.scrollTop <= 1
+    const atBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 1
+    const canStillScroll = (event.deltaY > 0 && !atBottom) || (event.deltaY < 0 && !atTop)
+    if (canStillScroll) return
+  }
 
   event.preventDefault()
   accumulated += event.deltaY * (event.deltaMode === 1 ? 16 : 1)
@@ -37,6 +42,8 @@ const onWheel = (event) => {
     ready = false
     emit('shift-month', accumulated > 0 ? 1 : -1)
     accumulated = 0
+    // 翻页后回到月历顶部，避免新月停留在上一次的滚动位置
+    nextTick(() => { if (bodyRef.value) bodyRef.value.scrollTop = 0 })
   }
   clearTimeout(idleTimer)
   idleTimer = setTimeout(() => {

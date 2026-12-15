@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue'
-import { formatTime } from '@/utils/date'
+import { formatEventTime } from '@/utils/date'
 
 const props = defineProps({
   entry: { type: Object, required: true },
@@ -8,7 +8,7 @@ const props = defineProps({
 })
 defineEmits(['select', 'hover', 'leave'])
 
-const time = computed(() => formatTime(props.detail?.start_at))
+const time = computed(() => formatEventTime(props.detail))
 </script>
 
 <template>

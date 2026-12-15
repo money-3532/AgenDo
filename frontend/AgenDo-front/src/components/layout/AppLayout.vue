@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useCalendarStore } from '@/stores/calendar'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useAiStore } from '@/stores/ai'
-import { createEntry, setEntryRelatedRefs } from '@/api'
+import { createEntry, getNotifications, markNotificationRead, refKey, setEntryRelatedRefs } from '@/api'
 import AppSidebar from './AppSidebar.vue'
 import WorkspaceTopBar from './WorkspaceTopBar.vue'
 import EntryDrawer from '@/components/panel/EntryDrawer.vue'
@@ -288,6 +288,43 @@ const openEntryResult = (id) => {
   return router.push(`/notes/${id}`)
 }
 
+/** 通知深链：?notification=<id> 在任意页面（含顶栏被隐藏的备忘页）都直接打开关联事项 */
+async function handleNotificationDeepLink() {
+  const id = route.query.notification
+  if (typeof id !== 'string' || !/^[1-9][0-9]*$/.test(id)) return
+  const query = { ...route.query }
+  delete query.notification
+  await router.replace({ query })
+
+  let all
+  try {
+    all = await getNotifications({ includeDismissed: true })
+  } catch (failure) {
+    ws.showToast(failure.message || '暂时无法读取通知')
+    return
+  }
+  const item = all.find((notification) => notification.id === id)
+  if (!item) {
+    ws.showToast('这条通知已不存在')
+    return
+  }
+  if (!item.read) {
+    try { await markNotificationRead(item.id) } catch { /* 标记已读失败不影响打开事项 */ }
+  }
+  const entryId = item.target ? refKey(item.target, item.occurrenceNo) : null
+  if (!entryId) {
+    ws.showToast('这条通知关联的事项已不可用')
+    return
+  }
+  try {
+    await openEntryResult(entryId)
+  } catch (failure) {
+    ws.showToast(failure.status === 404
+      ? '这条通知关联的事项已被删除或移入回收箱'
+      : '暂时无法打开这条通知关联的事项')
+  }
+}
+
 const ensureRelatedRefs = () => {
   if (cal.drawerEntry && !cal.drawerEntry.related_refs) {
     cal.drawerEntry.related_refs = []
@@ -381,7 +418,11 @@ const handleSignOut = async () => {
   await router.replace('/login')
 }
 
-onMounted(() => Promise.all([ws.bootstrap().then(() => ai.loadHistory()), cal.loadSummary()]))
+// 各模块读取失败已由各自的错误状态与全局提示兜底，这里只避免出现未处理的拒绝
+onMounted(() => {
+  void handleNotificationDeepLink()
+  Promise.all([ws.bootstrap().then(() => ai.loadHistory()), cal.loadSummary()]).catch(() => {})
+})
 </script>
 
 <template>
@@ -420,7 +461,7 @@ onMounted(() => Promise.all([ws.bootstrap().then(() => ai.loadHistory()), cal.lo
         :title="page.title"
         :hints="page.hints || []"
         :search="page.search"
-        @open-entry="openEntryResult"
+        :open-entry="openEntryResult"
       />
 
       <main class="workspace__main">

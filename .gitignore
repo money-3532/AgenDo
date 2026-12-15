@@ -16,6 +16,8 @@ backend/dist/
 backend/target/
 backend/.env
 backend/.env.local
+# 本地运行数据（含 assets 文件存储），禁止提交
+backend/ops/
 
 # ========================
 # 本地开发脚本（含模型 API Key，禁止提交）

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import { formatTime } from '@/utils/date'
 
 const props = defineProps({
   messages: { type: Array, default: () => [] },
@@ -46,11 +47,7 @@ const prompts = [
   { icon: 'notebook-pen', label: '记录笔记：会议纪要' },
 ]
 
-const timeLabel = (value) => {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-}
+const timeLabel = (value) => formatTime(value)
 </script>
 
 <template>

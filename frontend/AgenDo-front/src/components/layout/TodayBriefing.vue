@@ -1,6 +1,6 @@
 <script setup>
 import AppIcon from '@/components/ui/AppIcon.vue'
-import { formatTimeRange } from '@/utils/date'
+import { formatEventTimeRange } from '@/utils/date'
 
 defineProps({
   briefing: { type: Object, default: null },
@@ -24,7 +24,7 @@ defineEmits(['toggle-todo'])
       <div v-for="event in briefing.events" :key="event.id" class="briefing__event">
         <span class="briefing__marker" aria-hidden="true"></span>
         <div class="briefing__event-text">
-          <span class="briefing__time">{{ formatTimeRange(event.start_at, event.end_at) }}</span>
+          <span class="briefing__time">{{ formatEventTimeRange(event) }}</span>
           <span class="briefing__event-name">{{ event.title }}</span>
         </div>
       </div>

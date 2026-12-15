@@ -57,7 +57,6 @@ const setSelected = (value) => {
         <span class="candidate__index">{{ index + 1 }}</span>
         <span class="candidate__label">{{ candidate.label }}</span>
       </label>
-      <span class="candidate__action">{{ candidate.action }}</span>
     </header>
 
     <p v-if="sourceLabel" class="candidate__source">来源：{{ sourceLabel }}</p>
@@ -137,15 +136,6 @@ const setSelected = (value) => {
   font-size: var(--font-size-11);
   font-weight: var(--font-weight-medium);
   color: var(--color-text-primary);
-}
-
-.candidate__action {
-  flex-shrink: 0;
-  padding: var(--space-2) var(--space-6);
-  border-radius: var(--radius-4);
-  background: var(--color-chip-neutral-bg);
-  font-size: var(--font-size-9);
-  color: var(--color-text-muted);
 }
 
 .candidate__source {

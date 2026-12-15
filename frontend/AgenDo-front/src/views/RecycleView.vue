@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -14,13 +14,49 @@ const router = useRouter()
 const ws = useWorkspaceStore()
 const calendar = useCalendarStore()
 const type = ref('TODO')
-const list = ref([])
 const busy = ref(false)
-const error = ref('')
+const error = ref('') // 恢复/永久删除等操作错误；列表读取错误见 listError
 const pendingPurge = ref(null)
+/** 各分类缓存：{ [type]: { items, error, latest } }，切换分类不再重复请求 */
+const cache = ref({})
+const counts = computed(() => {
+  const result = {}
+  for (const [value] of resourceTypes) result[value] = cache.value[value]?.items.length || 0
+  return result
+})
+const list = computed(() => cache.value[type.value]?.items || [])
+const listError = computed(() => cache.value[type.value]?.error || '')
 
-async function load() {
-  list.value = await listRecycle(type.value)
+/** 读取缺失（或强制刷新）的分类；单分类失败只记入缓存，不影响其他分类展示 */
+async function loadAll({ pick = false, force = false } = {}) {
+  const types = resourceTypes.map(([value]) => value)
+  const missing = force ? types : types.filter((value) => !cache.value[value])
+  if (missing.length) {
+    const settled = await Promise.allSettled(missing.map((value) => listRecycle(value)))
+    missing.forEach((value, index) => {
+      const result = settled[index]
+      if (result.status === 'fulfilled') {
+        const items = result.value
+        const latest = items.reduce((newest, item) => (item.deletedAt > newest ? item.deletedAt : newest), '')
+        cache.value[value] = { items, error: '', latest }
+      } else {
+        cache.value[value] = { items: [], error: result.reason?.message || '读取失败', latest: '' }
+      }
+    })
+  }
+  // 默认停在最近有移入动作的分类：刚移走文件就打开回收箱时能直接看到它
+  if (pick) {
+    const newest = types.reduce((best, value) => {
+      const current = cache.value[value]?.latest || ''
+      const bestLatest = best ? (cache.value[best]?.latest || '') : ''
+      return !best || current > bestLatest ? value : best
+    }, null)
+    if (newest) type.value = newest
+  }
+}
+
+function invalidate(value) {
+  delete cache.value[value]
 }
 async function run(action) {
   if (busy.value) return
@@ -31,12 +67,14 @@ async function run(action) {
 function switchType(value) {
   if (type.value === value || busy.value) return
   type.value = value
-  run(load)
+  if (cache.value[value]) return // 命中缓存，直接展示
+  run(() => loadAll())
 }
 function restore(item) {
   return run(async () => {
     const result = await changeRecycle(item, 'restore')
-    await load()
+    invalidate(type.value)
+    await loadAll()
     const relations = await getRelations(result.target)
     if (result.unavailableReferences?.length || relations.some(entry => entry.unavailable || entry.otherEndpointState === 'IN_RECYCLE_BIN')) {
       ws.showToast('已恢复，部分关联条目或附件暂时不可用')
@@ -63,10 +101,11 @@ function purge() {
     const result = await changeRecycle(pendingPurge.value, 'purge')
     pendingPurge.value = null
     ws.showToast(result?.status === 'DELETING' ? '已受理文件清理' : '已永久删除')
-    await load()
+    invalidate(type.value)
+    await loadAll()
   })
 }
-onMounted(() => run(load))
+onMounted(() => run(() => loadAll({ pick: true })))
 </script>
 
 <template>
@@ -84,16 +123,16 @@ onMounted(() => run(load))
             :disabled="busy"
             @click="switchType(value)"
           >
-            {{ label }}
+            {{ label }}<span v-if="counts[value]" class="recycle-types__count">{{ counts[value] }}</span>
           </button>
         </div>
-        <button class="recycle-refresh" type="button" :disabled="busy" @click="run(load)">
+        <button class="recycle-refresh" type="button" :disabled="busy" @click="run(() => loadAll({ force: true }))">
           <AppIcon name="refresh-cw" :size="13" />
           <span>重新读取</span>
         </button>
       </div>
-      <p v-if="error && !pendingPurge" role="alert">{{ error }}</p>
-      <div v-if="!list.length && !busy" class="recycle-empty">
+      <p v-if="(listError || error) && !pendingPurge" role="alert">{{ listError || error }}</p>
+      <div v-if="!list.length && !busy && !listError && !error" class="recycle-empty">
         <span class="recycle-empty__icon"><AppIcon name="trash" :size="16" /></span>
         <span>此类型暂无回收项</span>
       </div>
@@ -165,6 +204,12 @@ onMounted(() => run(load))
 .recycle-types__chip:disabled {
   cursor: not-allowed;
   opacity: 0.6;
+}
+
+.recycle-types__count {
+  margin-left: var(--space-4);
+  font-size: var(--font-size-9);
+  opacity: 0.7;
 }
 
 .recycle-refresh {
