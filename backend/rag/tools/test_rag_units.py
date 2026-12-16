@@ -193,6 +193,47 @@ class CitationTest(unittest.TestCase):
     def test_support_ratio_without_sentences(self):
         self.assertEqual(answer._support_ratio("好 [1]", []), 1.0)
 
+    def test_absence_sentences_are_not_penalized(self):
+        citations = [{"excerpt": "2. 采购表不用于领取、借还或登记器材。"}]
+        text = "资料库中没有找到双筒望远镜的借还说明 [1]。"
+        self.assertEqual(answer._support_ratio(text, citations), 1.0)
+
+    def test_clarification_marker(self):
+        self.assertEqual(answer._clarification_from_text("需要澄清：你是访客还是志愿者？"), "你是访客还是志愿者？")
+        self.assertIsNone(answer._clarification_from_text("需要，志愿者 07:45 签到 [1]。"))
+
+
+class ClarificationTest(unittest.TestCase):
+    def _hits(self) -> list[dict]:
+        return [
+            {"assetId": 1, "displayName": "观测活动值班表", "purpose": "晨场值班入口和负责组",
+             "page": 1, "chunkId": 1, "excerpt": "晨场", "score": 0.6},
+            {"assetId": 2, "displayName": "观测活动值班表", "purpose": "夜场值班入口和负责组",
+             "page": 1, "chunkId": 2, "excerpt": "夜场", "score": 0.59},
+        ]
+
+    def test_same_name_returns_clarification(self):
+        with mock.patch.object(answer, "search", return_value={"hits": self._hits(), "requiresChoice": True}), \
+             mock.patch.object(answer, "scope_rows", return_value=[]):
+            result = answer.ask("account", "值班在哪里签到")
+        self.assertEqual(result["generator"], "clarify")
+        self.assertTrue(result["requiresChoice"])
+        self.assertIn("晨场", result["answer"])
+        self.assertIn("夜场", result["answer"])
+        self.assertEqual(result["citations"], [])
+
+    def test_llm_role_question_returns_clarification(self):
+        hit = {"assetId": 3, "displayName": "开放日工作人员手册", "purpose": "工作人员和志愿者报到",
+               "page": 1, "chunkId": 3, "excerpt": "工作人员与志愿者 07:45 签到。", "score": 0.6}
+        with mock.patch.object(answer, "search", return_value={"hits": [hit]}), \
+             mock.patch.object(answer, "scope_rows", return_value=[]), \
+             mock.patch.object(answer.config, "LLM_BASE_URL", "http://llm.invalid"), \
+             mock.patch.object(answer, "_llm_answer", return_value="需要澄清：你是校外访客、志愿者还是工作人员？"):
+            result = answer.ask("account", "开放日我需要去服务台签到吗")
+        self.assertEqual(result["generator"], "clarify")
+        self.assertEqual(result["clarification"], "你是校外访客、志愿者还是工作人员？")
+        self.assertEqual(result["citations"], [])
+
 
 class ExcerptSelectionTest(unittest.TestCase):
     def test_citation_points_to_clause_not_title(self):
@@ -275,6 +316,7 @@ class AskFallbackTest(unittest.TestCase):
 
     def _ask(self, llm_text: str) -> dict:
         with mock.patch.object(answer, "search", return_value={"hits": [self.hit]}), \
+             mock.patch.object(answer, "scope_rows", return_value=[]), \
              mock.patch.object(answer.config, "LLM_BASE_URL", "http://llm.invalid"), \
              mock.patch.object(answer, "_llm_answer", return_value=llm_text):
             return answer.ask("account", "几点闭馆")

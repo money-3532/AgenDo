@@ -22,7 +22,8 @@ SYSTEM_PROMPT = """你是 AgenDo 资料库的检索助手。只能依据给定�
 2. 每个结论都必须带 [n]，编号只能引用给定的片段；
 3. 资料里没有的信息，直接说“资料库中没有找到”，不要推测；
 4. 同名文件用用途/版本区分，不要把两份文件的数字混成一条结论；
-5. 不要复述问题，不要写“根据资料片段”这类套话，回答不超过 4 句。"""
+5. 不要复述问题，不要写“根据资料片段”这类套话，回答不超过 4 句；
+6. 如果答案取决于用户未说明的身份、角色、版本或时段，而资料里对不同情况有不同规则，不要替用户假设；只输出“需要澄清：<一个简短问题>”，不要给结论和引用。"""
 
 REWRITE_PROMPT = """你是检索查询改写器。根据对话历史，把用户最后一句话改写成一条独立、可检索的中文查询。
 要求：
@@ -32,6 +33,8 @@ REWRITE_PROMPT = """你是检索查询改写器。根据对话历史，把用户
 4. 如果最后一句话本身已经独立完整，原样输出。"""
 
 _CITE_RE = re.compile(r"\[(\d+)\]")
+_CLARIFY_RE = re.compile(r"^(?:需要澄清|需要确认|澄清|CLARIFY)\s*[：:]\s*(.+)$", re.I | re.S)
+_ABSENCE_RE = re.compile(r"没有找到|未找到|没有相关|未提及|未说明|没有写|未写|未指定|没有指定|未设置|没有设置")
 _YEAR_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _ANAPHORA_RE = re.compile(r"那|这个|那个|该|它|上面|刚才|前面|同样|呢|还|再")
 _ROLE_ALIASES = {"user": "user", "assistant": "assistant"}
@@ -126,8 +129,53 @@ def ask(
         upload_id=upload_id,
     )
     hits = result["hits"]
+    base: dict[str, object] = {
+        "retrieval": result,
+        "rewrittenQuery": rewritten,
+        "historyUsed": len(history),
+    }
+    if result.get("scope"):
+        base["scope"] = result["scope"]
+
+    if not hits:
+        if upload_id and asset_ids is None:
+            empty_text = "这份资料中没有找到与该问题相关的内容。"
+        elif asset_ids is not None and not upload_id:
+            empty_text = "选定的资料中没有找到与该问题相关的内容。"
+        elif upload_id and asset_ids is not None:
+            empty_text = "当前选定的资料中没有找到与该问题相关的内容。"
+        else:
+            empty_text = "资料库里没有找到与该问题相关的内容。"
+        return {
+            "answer": empty_text,
+            "citations": [],
+            **base,
+            "confidence": "none",
+            "generator": "none",
+        }
+
+    if result.get("requiresChoice") and len(hits) >= 2:
+        options = []
+        choices = []
+        for hit in hits:
+            purpose = (hit.get("purpose") or "").strip()
+            name = hit.get("displayName") or "资料"
+            options.append(f"《{name}》（{purpose}）" if purpose else f"《{name}》")
+            choices.append({"assetId": hit.get("assetId"), "displayName": name, "purpose": purpose or None})
+        question = "检测到多份同名或相近的资料，请先确认要查哪一份：" + "；".join(options) + "。"
+        return {
+            "answer": question,
+            **base,
+            "citations": [],
+            "confidence": "none",
+            "generator": "clarify",
+            "requiresChoice": True,
+            "choices": choices,
+            "clarification": question,
+        }
+
     source_hits = hits
-    if hits and (asset_ids is not None or upload_id):
+    if hits:
         try:
             source_hits = _expand_scope_hits(account_id, hits, asset_ids=asset_ids, upload_id=upload_id) or hits
         except Exception:  # 证据扩展失败不影响基本问答
@@ -150,34 +198,21 @@ def ask(
                 **extra,
             }
         )
-    base = {
-        "citations": citations,
-        "retrieval": result,
-        "rewrittenQuery": rewritten,
-        "historyUsed": len(history),
-    }
-    if result.get("scope"):
-        base["scope"] = result["scope"]
-
-    if not hits:
-        if upload_id and asset_ids is None:
-            empty_text = "这份资料中没有找到与该问题相关的内容。"
-        elif asset_ids is not None and not upload_id:
-            empty_text = "选定的资料中没有找到与该问题相关的内容。"
-        elif upload_id and asset_ids is not None:
-            empty_text = "当前选定的资料中没有找到与该问题相关的内容。"
-        else:
-            empty_text = "资料库里没有找到与该问题相关的内容。"
-        return {
-            "answer": empty_text,
-            **base,
-            "confidence": "none",
-            "generator": "none",
-        }
+    base["citations"] = citations
 
     if config.LLM_BASE_URL:
         try:
             text = _llm_answer(query, source_hits, history)
+            question = _clarification_from_text(text)
+            if question:
+                return {
+                    "answer": f"需要澄清：{question}",
+                    **base,
+                    "citations": [],
+                    "confidence": "none",
+                    "generator": "clarify",
+                    "clarification": question,
+                }
             if _valid_citations(text, len(source_hits)) and _support_ratio(text, citations) >= config.LLM_MIN_SUPPORT:
                 return {
                     "answer": text,
@@ -203,10 +238,11 @@ def _expand_scope_hits(
     asset_ids: list[int] | None,
     upload_id: str | None,
 ) -> list[dict]:
-    """选定/暂存文件问答：把命中文件的其他条款也带进证据，避免只看一页就下结论。
+    """把命中文件的其他条款也带进证据，避免只看一页就下结论。
 
-    每个文件先放排名命中的那个块（保证 [1] 与检索首位一致），再按页码补其余
-    非标题块；块数与字符数分别受 AGENDO_ASK_EVIDENCE_CHUNKS/CHARS 限制。
+    资料库、选定文件和暂存上传都用同一逻辑：每个文件先放排名命中的那个块
+    （保证 [1] 与检索首位一致），再按页码补其余非标题块；块数与字符数分别受
+    AGENDO_ASK_EVIDENCE_CHUNKS/CHARS 限制。
     """
     rows = scope_rows(account_id, asset_ids=asset_ids, upload_id=upload_id)
     by_asset: dict[int, list[dict]] = {}
@@ -283,20 +319,41 @@ def _valid_citations(text: str, source_count: int) -> bool:
     return bool(numbers) and all(1 <= n <= source_count for n in numbers)
 
 
+def _clarification_from_text(text: str | None) -> str | None:
+    """识别模型输出的“需要澄清：...”标记，返回问题本身。"""
+    if not text:
+        return None
+    match = _CLARIFY_RE.match(text.strip())
+    if not match:
+        return None
+    question = " ".join(match.group(1).split())
+    return question or None
+
+
 def _support_ratio(text: str, citations: list[dict]) -> float:
-    """答案句子能被引用原文支持的比例（与 eval_v2 的 citation_support 同口径）。"""
+    """答案句子能被引用原文支持的比例（与 eval_v2 的 citation_support 同口径）。
+
+    “资料里没有找到/未指定/未提及”这类否定性说明不可能由原文正向支持，
+    跳过它们，否则模型正确回答“没有写”时会被误判为引用不成立。
+    """
     from .embed import analyze
 
     cited_tokens = set(analyze(" ".join(c.get("excerpt", "") for c in citations)))
     sentences = [s for s in re.split(r"[。；;\n]", text) if len(s.strip()) >= 6]
-    if not sentences:
-        return 1.0
+    evaluated = 0
     supported = 0
     for sentence in sentences:
+        if _ABSENCE_RE.search(sentence):
+            continue
         tokens = set(analyze(sentence))
-        if tokens and len(tokens & cited_tokens) / len(tokens) >= 0.5:
+        if not tokens:
+            continue
+        evaluated += 1
+        if len(tokens & cited_tokens) / len(tokens) >= 0.5:
             supported += 1
-    return supported / len(sentences)
+    if evaluated == 0:
+        return 1.0
+    return supported / evaluated
 
 
 def _llm_answer(query: str, hits: list[dict], history: list[dict[str, str]]) -> str:
