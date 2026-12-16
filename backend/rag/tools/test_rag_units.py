@@ -1,0 +1,232 @@
+"""RAG 纯函数单测（不依赖 HTTP / MySQL / LLM）。
+
+    python tools/test_rag_units.py
+    python -m unittest tools.test_rag_units -v
+"""
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND_DIR))
+
+from agendo import answer, embed, llm_filter, localenv, retrieve  # noqa: E402
+
+
+def row(chunk_id: int, text: str, *, page: int, kind: str, asset_id: int = 1,
+        display_name: str = "场馆运营手册", purpose: str = "2026 版场馆运营规范") -> dict:
+    return {
+        "id": chunk_id,
+        "asset_id": asset_id,
+        "display_name": display_name,
+        "purpose": purpose,
+        "keywords": ["场馆运营", "开放时间"],
+        "heading_path": None,
+        "kind": kind,
+        "page_from": page,
+        "page_to": page,
+        "text": text,
+        "vec": embed.get_embedder().embed_one(text).astype("float32").tobytes(),
+    }
+
+
+class LocalEnvTest(unittest.TestCase):
+    def test_loads_quotes_export_and_keeps_process_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".env"
+            path.write_text(
+                "FOO=bar\n# comment\nexport BAR=\"baz qux\"\nQUOTED='single'\nBAD LINE\nEMPTY=\n",
+                encoding="utf-8",
+            )
+            env = {"FOO": "existing"}
+            loaded = localenv.load_env_file(path, env)
+            self.assertEqual(env["FOO"], "existing")
+            self.assertNotIn("FOO", loaded)
+            self.assertEqual(env["BAR"], "baz qux")
+            self.assertEqual(env["QUOTED"], "single")
+            self.assertEqual(env["EMPTY"], "")
+            self.assertEqual(loaded["BAR"], "baz qux")
+
+    def test_missing_file_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env: dict[str, str] = {}
+            self.assertEqual(localenv.load_env_file(Path(tmp) / "missing.env", env), {})
+            self.assertEqual(env, {})
+
+
+class HistoryTest(unittest.TestCase):
+    def test_rejects_bad_shape(self):
+        with self.assertRaises(ValueError):
+            answer.normalize_history("not-a-list")
+        with self.assertRaises(ValueError):
+            answer.normalize_history([{"role": "system", "content": "x"}])
+        with self.assertRaises(ValueError):
+            answer.normalize_history([{"role": "user", "content": 42}])
+
+    def test_keeps_only_valid_recent_messages(self):
+        history = [
+            {"role": "user", "content": "一"},
+            {"role": "assistant", "content": "二"},
+            {"role": "user", "content": "  "},
+            {"role": "assistant", "content": "三"},
+        ]
+        self.assertEqual(
+            answer.normalize_history(history),
+            [
+                {"role": "user", "content": "一"},
+                {"role": "assistant", "content": "二"},
+                {"role": "assistant", "content": "三"},
+            ],
+        )
+
+
+class RuleRewriteTest(unittest.TestCase):
+    def test_year_switch_replaces_version_without_redundant_tail(self):
+        history = [{"role": "user", "content": "场馆运营手册 2026 版规定的闭馆时间是几点"}]
+        self.assertEqual(
+            answer._rule_rewrite("那 2024 版呢", history),
+            "场馆运营手册 2024 版规定的闭馆时间是几点",
+        )
+
+    def test_year_switch_keeps_new_content(self):
+        history = [{"role": "user", "content": "2026 版手册规定的闭馆时间是几点"}]
+        rewritten = answer._rule_rewrite("那 2024 版的退票时间呢", history)
+        self.assertIn("2024", rewritten)
+        self.assertIn("退票时间", rewritten)
+
+    def test_pronoun_merges_previous_question(self):
+        history = [{"role": "user", "content": "器材清单里录音笔有几支"}]
+        self.assertEqual(answer._rule_rewrite("对讲机呢", history), "器材清单里录音笔有几支 对讲机呢")
+
+    def test_standalone_question_untouched(self):
+        history = [{"role": "user", "content": "器材清单里录音笔有几支"}]
+        query = "2026 年消防演练多久组织一次，记录保存在哪里"
+        self.assertEqual(answer._rule_rewrite(query, history), query)
+
+
+class CitationTest(unittest.TestCase):
+    def test_valid_citation_numbers(self):
+        self.assertTrue(answer._valid_citations("闭馆时间为 21:30 [1]。", 2))
+        self.assertTrue(answer._valid_citations("21:30 [1]，22:00 [2]。", 2))
+
+    def test_missing_or_out_of_range_citation(self):
+        self.assertFalse(answer._valid_citations("闭馆时间为 21:30。", 2))
+        self.assertFalse(answer._valid_citations("闭馆时间为 21:30 [3]。", 2))
+        self.assertFalse(answer._valid_citations("   ", 2))
+
+    def test_support_ratio(self):
+        citations = [{"excerpt": "2. 闭馆时间为每日 21:30。"}]
+        self.assertEqual(answer._support_ratio("闭馆时间为每日 21:30 [1]。", citations), 1.0)
+        self.assertEqual(answer._support_ratio("园区停车位充足，收费标准按小时计算 [1]。", citations), 0.0)
+
+    def test_support_ratio_without_sentences(self):
+        self.assertEqual(answer._support_ratio("好 [1]", []), 1.0)
+
+
+class ExcerptSelectionTest(unittest.TestCase):
+    def test_citation_points_to_clause_not_title(self):
+        rows = [
+            row(1, "场馆运营手册（2026 版）", page=1, kind="heading"),
+            row(2, "2. 闭馆时间为每日 21:30。", page=2, kind="clause"),
+            row(3, "2. 灭火器每月检查一次，记录留存两年。", page=5, kind="clause"),
+        ]
+        result = retrieve.search_rows(rows, "场馆运营手册 2026 版规定的闭馆时间是几点")
+        top = result["hits"][0]
+        self.assertEqual(top["page"], 2)
+        self.assertIn("21:30", top["excerpt"])
+        self.assertEqual(top["purpose"], "2026 版场馆运营规范")
+
+    def test_ambiguous_same_name_requires_choice(self):
+        rows = [
+            row(1, "场馆运营手册（2026 版）", page=1, kind="heading", asset_id=1),
+            row(2, "5. 所有工作人员须在首次上岗前完成培训。", page=1, kind="clause", asset_id=1),
+            row(3, "场馆运营手册（2024 版）", page=1, kind="heading", asset_id=2, purpose="2024 版场馆运营规范"),
+            row(4, "4. 所有工作人员须在首次上岗前完成培训。", page=1, kind="clause", asset_id=2,
+                purpose="2024 版场馆运营规范"),
+        ]
+        result = retrieve.search_rows(rows, "场馆运营手册要求工作人员上岗前做什么")
+        self.assertEqual([h["assetId"] for h in result["hits"][:2]], [1, 2])
+        self.assertTrue(result["requiresChoice"])
+
+    def test_missing_year_refuses(self):
+        rows = [row(1, "场馆运营手册（2026 版）", page=1, kind="heading")]
+        result = retrieve.search_rows(rows, "2027 年场馆搬迁计划")
+        self.assertEqual(result["hits"], [])
+        self.assertEqual(result["reason"], "ENTITY_NOT_FOUND")
+
+
+class LlmFilterTest(unittest.TestCase):
+    @staticmethod
+    def _result() -> dict:
+        return {
+            "hits": [
+                {"assetId": 1, "displayName": "观测活动值班表", "purpose": "晨场值班入口", "excerpt": "晨场", "score": 0.53},
+                {"assetId": 2, "displayName": "观测活动值班表", "purpose": "夜场值班入口", "excerpt": "夜场", "score": 0.53},
+                {"assetId": 3, "displayName": "实验报告互评安排", "purpose": "互评分组", "excerpt": "互评", "score": 0.4},
+            ]
+        }
+
+    def test_keeps_only_model_selected_candidates(self):
+        with mock.patch.object(llm_filter.llm, "chat", return_value='{"keep":[2],"requiresChoice":false}'):
+            result = llm_filter.filter_hits("夜班的值班表", self._result(), top_k=5)
+        self.assertEqual([h["assetId"] for h in result["hits"]], [2])
+        self.assertFalse(result["requiresChoice"])
+        self.assertTrue(result["llmFiltered"])
+
+    def test_empty_keep_marks_no_match(self):
+        with mock.patch.object(llm_filter.llm, "chat", return_value='{"keep":[]}'):
+            result = llm_filter.filter_hits("没有任何相关的", self._result(), top_k=5)
+        self.assertEqual(result["hits"], [])
+        self.assertEqual(result["reason"], "NO_RELEVANT_MATCH")
+
+    def test_same_name_remaining_requires_choice(self):
+        with mock.patch.object(llm_filter.llm, "chat", return_value='{"keep":[1,2]}'):
+            result = llm_filter.filter_hits("观测活动值班表", self._result(), top_k=5)
+        self.assertEqual([h["assetId"] for h in result["hits"]], [1, 2])
+        self.assertTrue(result["requiresChoice"])
+
+    def test_invalid_model_output_raises_for_fallback(self):
+        with mock.patch.object(llm_filter.llm, "chat", return_value="not json"):
+            with self.assertRaises(ValueError):
+                llm_filter.filter_hits("值班表", self._result(), top_k=5)
+
+
+class AskFallbackTest(unittest.TestCase):
+    hit = {
+        "assetId": 1,
+        "displayName": "场馆运营手册",
+        "page": 2,
+        "chunkId": 2,
+        "excerpt": "2. 闭馆时间为每日 21:30。",
+        "score": 0.6,
+        "purpose": "2026 版场馆运营规范",
+    }
+
+    def _ask(self, llm_text: str) -> dict:
+        with mock.patch.object(answer, "search", return_value={"hits": [self.hit]}), \
+             mock.patch.object(answer.config, "LLM_BASE_URL", "http://llm.invalid"), \
+             mock.patch.object(answer, "_llm_answer", return_value=llm_text):
+            return answer.ask("account", "几点闭馆")
+
+    def test_keeps_grounded_llm_answer(self):
+        result = self._ask("闭馆时间为每日 21:30 [1]。")
+        self.assertEqual(result["generator"], "llm")
+        self.assertIn("21:30", result["answer"])
+
+    def test_falls_back_when_citation_missing(self):
+        result = self._ask("闭馆时间是 21:30。")
+        self.assertEqual(result["generator"], "extractive")
+        self.assertIn("21:30", result["answer"])
+
+    def test_falls_back_when_claim_unsupported(self):
+        result = self._ask("园区停车位充足，收费标准按小时计算 [1]。")
+        self.assertEqual(result["generator"], "extractive")
+        self.assertIn("21:30", result["answer"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

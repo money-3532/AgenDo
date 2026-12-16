@@ -1,0 +1,43 @@
+.resource-panel {
+  align-self: stretch;
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-20);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-12);
+  background: var(--color-bg-card);
+  color: var(--color-text-primary);
+  overflow: auto;
+}
+.resource-form, .resource-toolbar, .resource-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+}
+.resource-form label, .resource-toolbar label {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6);
+}
+.resource-form input, .resource-form select, .resource-toolbar input, .resource-toolbar select {
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--space-6) var(--space-8);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius-8);
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+}
+.resource-list { width: 100%; margin: var(--space-8) 0; padding: 0; list-style: none; }
+.resource-list li { padding: var(--space-8) 0; border-bottom: 1px solid var(--color-border); overflow-wrap: anywhere; }
+.resource-list li > :first-child { flex: 1 1 auto; text-align: left; min-width: 0; }
+.resource-button {
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-8);
+  background: var(--color-view-switch-bg);
+  color: var(--color-text-primary);
+}
+.resource-button--primary { background: var(--color-brand); color: var(--color-text-inverse); }
+.resource-button:disabled { opacity: .55; }

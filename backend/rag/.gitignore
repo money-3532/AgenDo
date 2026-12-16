@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+# 本地密钥配置不进仓库；.env.example 是模板
+.env
+.env.*
+!.env.example
+# 只忽略运行时数据；tools/data 下的评测语料与用例需要入库
+/data/
