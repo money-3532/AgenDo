@@ -81,6 +81,7 @@ class TodoNotificationIntegrationTest {
             clock.set(resumeAt);
             assertEquals("ENABLED", owner.json("GET", path, null).text("/effectiveReminderMode"));
             assertEquals(Outcome.SETTLED, app.getBean(ProcessDueReminders.class).process(trigger(restoredSchedules.get(1))));
+            assertEquals("待办提醒 · 待办提醒独立", owner.json("GET", "/notifications", null).text("/items/0/summary"));
             assertEquals(id.decimal(), owner.json("GET", "/notifications", null).text("/items/0/target/id"));
             assertEquals(eventSchedules, provider.schedules(actor.userId(), eventTarget));
         }

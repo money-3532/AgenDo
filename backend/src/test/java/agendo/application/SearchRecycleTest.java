@@ -62,7 +62,7 @@ class SearchRecycleTest {
         String noteId;
         String ordinaryId;
         String seriesId;
-        try (var legacy = database.start("--spring.flyway.target=0400", "--spring.profiles.active=local",
+        try (var legacy = database.startAtSchema("0400", "--spring.profiles.active=local",
                 "--agendo.demo.password=phase04-search-test", "--agendo.files.root=" + files)) {
             var http = new PhaseHttp(legacy);
             login(http, "a");

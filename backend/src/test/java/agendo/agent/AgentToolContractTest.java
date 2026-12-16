@@ -18,6 +18,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentToolContractTest {
     @Test
+    void rejectsLossyTodoFieldsAndPreservesSource() throws Exception {
+        try (var context = PhaseTestContext.emptyMySql().startWith(FixedModel.class)) {
+            var api = context.getBean(AgentAnalysisApi.class);
+            var actor = new SessionActor(PosId.parse("1"), UUID.randomUUID());
+            for (var key : List.of("dueDate", "note")) {
+                var rejected = api.analyze(actor, key, Optional.empty());
+                assertEquals("CLARIFICATION", rejected.kind());
+                assertTrue(rejected.candidates().isEmpty());
+            }
+            var result = api.analyze(actor, "DATE", Optional.empty()).candidates().path(0);
+            assertEquals("DATE", result.at("/draft/deadline/type").asString());
+            assertEquals("原文", result.at("/draft/description").asString());
+            assertEquals(1, result.at("/source/page").asInt());
+        }
+    }
+
+    @Test
     void anEmptyOwnedSearchDoesNotInventACandidate() throws Exception {
         try (var context = PhaseTestContext.emptyMySql().startWith(FixedModel.class)) {
             var result = context.getBean(AgentAnalysisApi.class).analyze(
@@ -68,6 +85,18 @@ class AgentToolContractTest {
         @Bean
         StructuredModelClient model(JsonMapper json) {
             return (input, tools) -> {
+                if (List.of("dueDate", "note", "DATE").contains(input.prompt())) {
+                    var candidates = json.createArrayNode();
+                    var candidate = candidates.addObject().put("clientId", "todo").put("action", "TODO_CREATE");
+                    candidate.putObject("source").put("page", 1);
+                    var draft = candidate.putObject("draft").put("title", "报名").put("description", "原文");
+                    if (input.prompt().equals("DATE")) {
+                        draft.putObject("deadline").put("type", "DATE").put("date", "2099-12-03");
+                    } else {
+                        draft.put(input.prompt(), "x");
+                    }
+                    return new Analysis("CANDIDATES", candidates, null);
+                }
                 if (input.prompt().equals("选择年度报告")) {
                     tools.searchOwned("年度报告");
                     var candidates = json.createArrayNode();

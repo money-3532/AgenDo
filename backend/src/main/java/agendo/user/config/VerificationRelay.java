@@ -25,11 +25,12 @@ class VerificationRelay implements VerificationDelivery {
     private final URI sms;
     private final String bearer;
     private final JsonMapper json;
+    private final QqVerificationMail qqMail;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
     private final ThreadPoolExecutor delivery = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(64));
 
-    VerificationRelay(JsonMapper json,
+    VerificationRelay(JsonMapper json, QqVerificationMail qqMail,
                       @Value("${agendo.account.email-relay:}") String email,
                       @Value("${agendo.account.sms-relay:}") String sms,
                       @Value("${agendo.account.relay-token:}") String bearer) {
@@ -37,11 +38,13 @@ class VerificationRelay implements VerificationDelivery {
         this.sms = target(sms);
         this.bearer = bearer;
         this.json = json;
+        this.qqMail = qqMail;
     }
 
     @Override
     public boolean available(Channel channel) {
-        return !bearer.isBlank() && endpoint(channel) != null;
+        return (channel == Channel.EMAIL && qqMail.available())
+                || (!bearer.isBlank() && endpoint(channel) != null);
     }
 
     @Override
@@ -55,6 +58,10 @@ class VerificationRelay implements VerificationDelivery {
 
     private void deliver(Channel channel, String contact, String purpose, String code) {
         try {
+            if (channel == Channel.EMAIL && qqMail.available()) {
+                qqMail.send(contact, purpose, code);
+                return;
+            }
             var payload = json.writeValueAsString(Map.of("recipient", contact, "purpose", purpose, "code", code));
             var request = HttpRequest.newBuilder(endpoint(channel)).timeout(Duration.ofSeconds(8))
                     .header("Authorization", "Bearer " + bearer).header("Content-Type", "application/json")

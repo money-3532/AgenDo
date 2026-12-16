@@ -4,12 +4,16 @@ import agendo.AgendoApplication;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.boot.web.server.context.WebServerApplicationContext;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 public final class PhaseTestContext {
@@ -46,8 +50,28 @@ public final class PhaseTestContext {
         return startWith(null, options);
     }
 
+    public ConfigurableApplicationContext startAtSchema(String version, String... options) {
+        var arguments = arguments();
+        arguments.add("--spring.flyway.target=" + version);
+        arguments.addAll(List.of(options));
+        return new SpringApplicationBuilder(AgendoApplication.class)
+                .initializers(context -> context.addBeanFactoryPostProcessor(
+                        replaceProviders("operationRestartReconciliation")))
+                .run(arguments.toArray(String[]::new));
+    }
+
     public ConfigurableApplicationContext startWith(Class<?> fixture, String... options) {
-        List<String> arguments = new ArrayList<>(List.of(
+        var arguments = arguments();
+        arguments.addAll(List.of(options));
+        var application = new SpringApplicationBuilder(AgendoApplication.class);
+        if (fixture != null) {
+            application.sources(fixture);
+        }
+        return application.run(arguments.toArray(String[]::new));
+    }
+
+    private List<String> arguments() {
+        return new ArrayList<>(List.of(
                 "--server.address=127.0.0.1",
                 "--server.port=0",
                 "--spring.datasource.url=" + jdbcUrl,
@@ -58,12 +82,42 @@ public final class PhaseTestContext {
                 "--agendo.public-origin=" + PhaseHttp.ORIGIN,
                 "--spring.datasource.hikari.transaction-isolation=TRANSACTION_READ_COMMITTED"
         ));
-        arguments.addAll(List.of(options));
-        var application = new SpringApplicationBuilder(AgendoApplication.class);
-        if (fixture != null) {
-            application.sources(fixture);
+    }
+
+    public ChildProcess fork(Path log) throws Exception {
+        var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                PhaseTestContext.class.getName()));
+        command.addAll(arguments());
+        var builder = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile());
+        builder.environment().put("CLASSPATH", System.getProperty("surefire.test.class.path"));
+        var process = builder.start();
+        var port = Pattern.compile("(?m)^PHASE_TEST_PORT=(\\d+)").matcher("");
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(40);
+            while (process.isAlive() && System.nanoTime() < deadline) {
+                if (port.reset(Files.readString(log, java.nio.charset.StandardCharsets.ISO_8859_1)).find()) {
+                    return new ChildProcess(process, new PhaseHttp(Integer.parseInt(port.group(1))));
+                }
+                Thread.sleep(50);
+            }
+            throw new IllegalStateException("Test application did not start. See " + log);
+        } catch (Exception failure) {
+            process.destroyForcibly();
+            throw failure;
         }
-        return application.run(arguments.toArray(String[]::new));
+    }
+
+    public static void main(String[] arguments) {
+        var application = new SpringApplicationBuilder(AgendoApplication.class).run(arguments);
+        System.out.println("PHASE_TEST_PORT=" + ((WebServerApplicationContext) application).getWebServer().getPort());
+    }
+
+    public record ChildProcess(Process process, PhaseHttp http) implements AutoCloseable {
+        @Override
+        public void close() throws InterruptedException {
+            process.destroyForcibly();
+            if (!process.waitFor(10, TimeUnit.SECONDS)) throw new IllegalStateException("Test application did not exit");
+        }
     }
 
     public static JdbcTemplate jdbc(ConfigurableApplicationContext application) {

@@ -12,7 +12,10 @@ import java.util.Map;
 public class AgentToolCatalog {
     private final Map<ResourceType, OwnedSearch> owners;
 
-    public AgentToolCatalog(List<TypedProvider<OwnedSearch>> providers) {
+    private final RagAssetSearch rag;
+
+    public AgentToolCatalog(List<TypedProvider<OwnedSearch>> providers, RagAssetSearch rag) {
+        this.rag = rag;
         owners = TypedProvider.index(providers);
     }
 
@@ -22,6 +25,7 @@ public class AgentToolCatalog {
                 throw new IllegalArgumentException("请输入有效的搜索词");
             }
             var hits = new LinkedHashMap<Ref, SearchHit>();
+            for (var hit : rag.search(actor, query.strip())) hits.put(hit.ref(), hit);
             for (var type : ResourceType.values()) {
                 var owner = owners.get(type);
                 if (owner == null) continue;

@@ -25,7 +25,10 @@ public final class PhaseHttp {
     private final Map<String, Reply> sessions = new HashMap<>();
 
     public PhaseHttp(ConfigurableApplicationContext application) {
-        int port = ((WebServerApplicationContext) application).getWebServer().getPort();
+        this(((WebServerApplicationContext) application).getWebServer().getPort());
+    }
+
+    public PhaseHttp(int port) {
         this.root = "http://127.0.0.1:" + port + "/api/v1";
     }
 

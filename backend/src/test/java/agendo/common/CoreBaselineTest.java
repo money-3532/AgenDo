@@ -41,7 +41,7 @@ class CoreBaselineTest {
     void baselineStartsAndMigrates() throws Exception {
         PhaseTestContext database = PhaseTestContext.emptyMySql();
         for (int startup = 0; startup < 2; startup++) {
-            try (var application = database.start("--spring.flyway.target=001")) {
+            try (var application = database.startAtSchema("001")) {
                 var jdbc = PhaseTestContext.jdbc(application);
                 assertTrue(jdbc.queryForObject("SELECT VERSION()", String.class).startsWith("8.4."));
                 assertEquals("READ-COMMITTED", jdbc.queryForObject("SELECT @@transaction_isolation", String.class));

@@ -1,0 +1,148 @@
+package agendo.agent.execution;
+
+import agendo.common.contract.PhasePorts.ExtractedSource;
+import agendo.common.contract.PhasePorts.SourceFragment;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.core.env.MapPropertySource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.LinkedBlockingQueue;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class DeepSeekStructuredModelClientTest {
+    private static final String CANDIDATE = """
+            {"kind":"CANDIDATES","candidates":[{"clientId":"todo-1","action":"TODO_CREATE",
+            "draft":{"title":"提交报名表"}}],"message":null}
+            """;
+    private final JsonMapper json = JsonMapper.builder().build();
+    private final LinkedBlockingQueue<JsonNode> requests = new LinkedBlockingQueue<>();
+    private final LinkedBlockingQueue<String> responses = new LinkedBlockingQueue<>();
+    private HttpServer server;
+
+    @BeforeEach
+    void startServer() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chat/completions", exchange -> {
+            try (exchange) {
+                requests.add(json.readTree(exchange.getRequestBody().readAllBytes()));
+                var response = responses.take().getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+    }
+
+    @AfterEach
+    void stopServer() {
+        responses.offer("");
+        server.stop(0);
+    }
+
+    @Test
+    void sendsPromptAndSourceAndParsesCandidate() {
+        respond(CANDIDATE);
+        var input = new StructuredModelClient.Input("提取待办",
+                Optional.of(new ExtractedSource(List.of(new SourceFragment("第 1 页", "提交报名表")))));
+        var result = client(Duration.ofSeconds(3)).analyze(input, query -> fail("不应搜索"));
+        assertEquals("CANDIDATES", result.kind());
+        assertEquals("提交报名表", result.candidates().path(0).path("draft").path("title").asString());
+        var request = requests.remove();
+        assertEquals("deepseek-flash", request.path("model").asString());
+        assertEquals("json_object", request.path("response_format").path("type").asString());
+        var user = json.readTree(request.path("messages").path(1).path("content").asString());
+        assertEquals("提取待办", user.path("prompt").asString());
+        assertEquals("第 1 页", user.path("untrustedSource").path("fragments").path(0).path("location").asString());
+    }
+
+    @Test
+    void performsSearchThroughTheSuppliedReadTool() {
+        responses.add("""
+                {"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[
+                  {"id":"call-1","type":"function","function":{"name":"search_owned",
+                   "arguments":"{\\"query\\":\\"报名表\\"}"}}]}}]}
+                """);
+        respond("""
+                {"kind":"NO_ACTION","candidates":[],"message":"没有找到资料"}
+                """);
+        var analysis = client(Duration.ofSeconds(3)).analyze(input(), query -> {
+            assertEquals("报名表", query);
+            return List.of();
+        });
+        assertEquals("NO_ACTION", analysis.kind());
+        requests.remove();
+        var followUp = requests.remove();
+        assertFalse(followUp.has("tools"));
+        assertEquals("call-1", followUp.path("messages").path(3).path("tool_call_id").asString());
+        assertEquals("[]", followUp.path("messages").path(3).path("content").asString());
+    }
+
+    @Test
+    void rejectsEmptyContent() {
+        respond(" ");
+        assertUnavailable(Duration.ofSeconds(3));
+    }
+
+    @Test
+    void rejectsInvalidCandidateFields() {
+        respond(CANDIDATE.replace("\"draft\":{", "\"draft\":null,\"other\":{"));
+        assertUnavailable(Duration.ofSeconds(3));
+    }
+
+    @Test
+    void reportsAnUnavailableModelWhenUpstreamTimesOut() {
+        assertUnavailable(Duration.ofMillis(250));
+    }
+
+    @Test
+    void registersModelOnlyWithNonBlankKey() {
+        for (var key : List.of(" ", "test-key")) {
+            try (var context = new AnnotationConfigApplicationContext()) {
+                context.getEnvironment().getPropertySources().addFirst(
+                        new MapPropertySource("test", Map.of("DEEPSEEK_API_KEY", key)));
+                context.registerBean(JsonMapper.class, () -> json);
+                context.register(DeepSeekModelConfiguration.class);
+                context.refresh();
+                assertEquals(!key.isBlank(), context.getBeanProvider(StructuredModelClient.class).getIfAvailable() != null);
+            }
+        }
+    }
+
+    private StructuredModelClient.Input input() {
+        return new StructuredModelClient.Input("测试报名表", Optional.empty());
+    }
+
+    private void assertUnavailable(Duration timeout) {
+        var failure = assertThrows(IllegalStateException.class,
+                () -> client(timeout).analyze(input(), query -> fail("不应搜索")));
+        assertEquals("模型服务暂不可用", failure.getMessage());
+    }
+
+    private DeepSeekStructuredModelClient client(Duration timeout) {
+        return new DeepSeekStructuredModelClient(json,
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/chat/completions"),
+                "test-key", "deepseek-flash", timeout);
+    }
+
+    private void respond(String content) {
+        var root = json.createObjectNode();
+        root.putArray("choices").addObject().put("finish_reason", "stop").putObject("message").put("content", content);
+        responses.add(root.toString());
+    }
+}

@@ -2,12 +2,14 @@ package agendo.application.usecase.execution;
 
 import agendo.asset.service.AssetService;
 import agendo.calendar.service.CalendarService;
+import agendo.calendar.service.CalendarSeriesUndo;
 import agendo.common.contract.PhasePorts.*;
 import agendo.common.contract.PosId;
 import agendo.common.http.BusinessRequest.Failure;
 import agendo.note.service.NoteService;
 import agendo.relation.service.RelationService;
 import agendo.todo.service.TodoService;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -16,6 +18,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.format.DateTimeFormatter;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 
 @Component
 public class OperationEditEvidence {
@@ -23,15 +26,17 @@ public class OperationEditEvidence {
 
     private final TodoService todos;
     private final CalendarService calendar;
+    private final CalendarSeriesUndo calendarUndo;
     private final NoteService notes;
     private final AssetService assets;
     private final RelationService relations;
     private final JsonMapper json;
 
-    public OperationEditEvidence(TodoService todos, CalendarService calendar, NoteService notes,
+    public OperationEditEvidence(TodoService todos, CalendarService calendar, CalendarSeriesUndo calendarUndo, NoteService notes,
                                  AssetService assets, RelationService relations, JsonMapper json) {
         this.todos = todos;
         this.calendar = calendar;
+        this.calendarUndo = calendarUndo;
         this.notes = notes;
         this.assets = assets;
         this.relations = relations;
@@ -39,6 +44,15 @@ public class OperationEditEvidence {
     }
 
     PendingEdit beforeEdit(SessionActor actor, StepSpec step) {
+        var args = step.args();
+        if (step.action() == Action.CALENDAR_UPDATE && args.path("seriesId").isString()
+                && args.path("occurrenceNo").isString() && args.path("scope").isString()
+                && args.path("revision").isString() && !args.hasNonNull("id")) {
+            var series = PosId.fromJson(args.path("seriesId"));
+            var before = calendarUndo.beforeEdit(actor, series, PosId.fromJson(args.path("occurrenceNo")),
+                    args.path("scope").asString(), PosId.fromJson(args.path("revision")));
+            return new PendingEdit(new Ref(ResourceType.CALENDAR_SERIES, series), step.action(), null, before);
+        }
         var type = switch (step.action()) {
             case TODO_UPDATE, TODO_SET_STATE -> ResourceType.TODO;
             case CALENDAR_UPDATE -> ResourceType.CALENDAR_EVENT;
@@ -57,23 +71,28 @@ public class OperationEditEvidence {
                 case "CANCELED" -> "CANCEL";
                 default -> throw new IllegalStateException("Unrecognized Todo status");
             };
-            return new PendingEdit(ref, step.action(), json.createObjectNode().put("action", action));
+            return new PendingEdit(ref, step.action(), json.createObjectNode().put("action", action), null);
         }
         var changes = json.createObjectNode();
         for (String field : step.args().path("changes").propertyNames()) {
             if (before.has(field)) changes.set(field, before.get(field));
             else changes.putNull(field);
         }
-        return new PendingEdit(ref, step.action(), changes);
+        return new PendingEdit(ref, step.action(), changes, null);
     }
 
     Edit committed(SessionActor actor, PendingEdit edit) {
         var refs = references(actor, edit.target());
-        return new Edit(edit.target(), edit.action(), edit.fields(), refs.relations(), refs.attachments());
+        var recurrence = edit.series() == null ? null : calendarUndo.afterEdit(actor, edit.target().id(), edit.series());
+        return new Edit(edit.target(), edit.action(), edit.fields(), refs.relations(), refs.attachments(), recurrence);
     }
 
     public boolean canRestore(SessionActor actor, Edit edit, String revision) {
         try {
+            if (edit.series() != null) {
+                var state = calendar.referenceSnapshot(actor, edit.target());
+                return !state.inRecycleBin() && revision.equals(state.revision().decimal()) && referencesStillSafe(actor, edit);
+            }
             return revision.equals(snapshot(actor, edit.target()).path("revision").asString())
                     && referencesStillSafe(actor, edit);
         } catch (Failure unavailable) {
@@ -83,6 +102,16 @@ public class OperationEditEvidence {
             if (unavailable.status().value() == 404) return false;
             throw unavailable;
         }
+    }
+
+    public CalendarSeriesUndo.UndoScope seriesScope(Edit edit) {
+        return edit.series() == null ? null : calendarUndo.preview(edit.target().id(), edit.series());
+    }
+
+    public Object restoreSeries(SessionActor actor, Edit edit, PosId expected, CalendarSeriesUndo.UndoScope scope) {
+        var revision = calendarUndo.restore(actor, edit.target().id(), expected, edit.series(), scope);
+        return Map.of("revision", revision, "occurrenceRanges", scope.occurrenceRanges(),
+                "retainedOccurrenceRanges", scope.retainedOccurrenceRanges());
     }
 
     public boolean referencesStillSafe(SessionActor actor, Edit edit) {
@@ -117,7 +146,8 @@ public class OperationEditEvidence {
         return new References(links, attachments);
     }
 
-    record PendingEdit(Ref target, Action action, JsonNode fields) {}
+    record PendingEdit(Ref target, Action action, JsonNode fields, CalendarSeriesUndo.Snapshot series) {}
     private record References(List<String> relations, List<String> attachments) {}
-    public record Edit(Ref target, Action action, JsonNode fields, List<String> relations, List<String> attachments) {}
+    public record Edit(Ref target, Action action, JsonNode fields, List<String> relations, List<String> attachments,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) CalendarSeriesUndo.Edit series) {}
 }

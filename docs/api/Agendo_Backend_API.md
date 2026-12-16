@@ -172,6 +172,12 @@ limit 为十进制整数 Query，1–100 条，默认 25。仅接受下列固定
 | [API-53](#api-53) | 更新通知阅读状态 | PATCH | `/notifications/{id}` | 200 | 会话 + CSRF |
 | [API-54](#api-54) | 登记设备推送订阅 | POST | `/push-subscriptions` | 201 / 200 | 会话 + CSRF |
 | [API-55](#api-55) | 注销设备推送订阅 | DELETE | `/push-subscriptions/{id}` | 204 | 会话 + CSRF |
+| API-56 | 查询注册和验证码渠道 | GET | `/account-capabilities` | 200 | 公开 |
+| API-57 | 申请验证码 | POST | `/account-verifications` | 202 | 绑定时需要会话和 CSRF |
+| API-58 | 注册账号 | POST | `/accounts` | 201 | 公开 |
+| API-59 | 重置密码 | POST | `/password-resets` | 204 | 公开 |
+| API-60 | 读取绑定状态 | GET | `/account/contact-bindings` | 200 | 会话 |
+| API-61 | 绑定联系方式 | POST | `/account/contact-bindings` | 204 | 会话 + CSRF |
 
 ## 4. 单接口详情卡
 
@@ -3442,7 +3448,7 @@ Page<[Notification](#dto-notification)>，items 为数组，nextCursor 为字符
       "createdAt": "2026-11-24T10:00:00+08:00",
       "read": false,
       "dismissed": false,
-      "summary": "待办提醒"
+      "summary": "待办提醒 · 提交报名表"
     }
   ],
   "nextCursor": null
@@ -3509,7 +3515,7 @@ curl -i -X PATCH -b cookies.txt -H "X-CSRF-Token: $CSRF" "$BASE/notifications/70
   "createdAt": "2026-11-24T10:00:00+08:00",
   "read": true,
   "dismissed": false,
-  "summary": "待办提醒"
+  "summary": "待办提醒 · 提交报名表"
 }
 ```
 
@@ -3944,7 +3950,7 @@ curl -i -X DELETE -b cookies.txt -H "X-CSRF-Token: $CSRF" "$BASE/push-subscripti
 | createdAt | Instant | 逻辑通知生成时点 |
 | read | boolean | 已读 |
 | dismissed | boolean | 已关闭 |
-| summary | string | 站内显示信息 |
+| summary | string | 站内显示提醒类型和当前账号可见的事项标题。事项不可用时只显示类型。 |
 | deliveries? | object[] | 渠道项含 state 与可选 attemptedAt |
 
 <a id="dto-subscription"></a>

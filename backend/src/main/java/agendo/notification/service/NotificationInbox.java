@@ -1,6 +1,10 @@
 package agendo.notification.service;
 
 import agendo.common.contract.PhasePorts.Page;
+import agendo.common.contract.PhasePorts.TypedProvider;
+import agendo.common.contract.PhasePorts.ReminderTitle;
+import java.util.List;
+import java.util.Map;
 import agendo.common.contract.PhasePorts.ResourceType;
 import agendo.common.contract.PosId;
 import agendo.notification.entity.LogicalNotification;
@@ -23,7 +27,10 @@ public class NotificationInbox {
     private final JdbcTemplate jdbc;
     private final Clock clock;
 
-    public NotificationInbox(JdbcTemplate jdbc, Clock clock) {
+    private final Map<ResourceType, ReminderTitle> titles;
+
+    public NotificationInbox(JdbcTemplate jdbc, Clock clock, List<TypedProvider<ReminderTitle>> readers) {
+        this.titles = TypedProvider.index(readers);
         this.jdbc = jdbc;
         this.clock = clock;
     }
@@ -56,7 +63,7 @@ public class NotificationInbox {
                   AND (?=FALSE OR read_at IS NULL) AND (?=TRUE OR dismissed_at IS NULL)
                   AND (created_at<? OR (created_at=? AND id<?))
                 ORDER BY created_at DESC,id DESC LIMIT ?
-                """, NotificationInbox::map, owner.toJdbc(), unread, dismissed, time, time, id.toJdbc(), limit + 1);
+                """, this::map, owner.toJdbc(), unread, dismissed, time, time, id.toJdbc(), limit + 1);
         var items = rows.subList(0, Math.min(rows.size(), limit));
         if (rows.size() <= limit) return new Page<>(items, null);
         var last = items.get(items.size() - 1);
@@ -80,15 +87,19 @@ public class NotificationInbox {
 
     private Optional<LogicalNotification> find(PosId owner, PosId id) {
         return jdbc.query("SELECT * FROM logical_notification WHERE user_id=? AND id=?",
-                NotificationInbox::map, owner.toJdbc(), id.toJdbc()).stream().findFirst();
+                this::map, owner.toJdbc(), id.toJdbc()).stream().findFirst();
     }
 
-    private static LogicalNotification map(ResultSet row, int index) throws SQLException {
+    private LogicalNotification map(ResultSet row, int index) throws SQLException {
         var target = ReminderScheduleService.source(row);
+        var reader = titles.get(target.target().type());
+        var prefix = target.target().type() == ResourceType.TODO ? "待办提醒" : "日程提醒";
+        var summary = reader == null ? prefix : reader.read(PosId.fromJdbc(row.getBigDecimal("user_id")), target)
+                .map(title -> prefix + " · " + title).orElse(prefix);
         return new LogicalNotification(PosId.fromJdbc(row.getBigDecimal("id")), target.target(),
                 target.occurrenceNo().orElse(null), timestamp(row, "trigger_at"), timestamp(row, "created_at"),
                 row.getObject("read_at") != null, row.getObject("dismissed_at") != null,
-                target.target().type() == ResourceType.TODO ? "待办提醒" : "日程提醒");
+                summary);
     }
 
     private static Instant timestamp(ResultSet row, String column) throws SQLException {

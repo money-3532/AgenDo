@@ -13,6 +13,16 @@ import org.springframework.context.annotation.Configuration;
 @Configuration(proxyBeanMethods = false)
 public class CalendarConfiguration {
     @Bean
+    TypedProvider<ReminderTitle> calendareventTitle(CalendarReminderCoordinator reminders) {
+        return new TypedProvider<>(ResourceType.CALENDAR_EVENT, reminders::reminderTitle);
+    }
+
+    @Bean
+    TypedProvider<ReminderTitle> calendarseriesTitle(CalendarReminderCoordinator reminders) {
+        return new TypedProvider<>(ResourceType.CALENDAR_SERIES, reminders::reminderTitle);
+    }
+
+    @Bean
     TypedProvider<OwnedSearch> calendarEventSearch(CalendarSearch search) {
         return new TypedProvider<>(ResourceType.CALENDAR_EVENT, search);
     }

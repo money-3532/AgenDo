@@ -211,7 +211,7 @@ public class OperationPlanService {
                 }, id.toString(), current.version());
         return Map.of("id", id, "revision", current.revision().decimal(), "phase", current.phase(),
                 "planVersion", current.version(), "fingerprint", current.fingerprint(), "steps", steps,
-                "undoAvailable", undo.available(actor, id));
+                "undoAvailable", undo.available(actor, id), "undoBatches", undo.results(id, current.version()));
     }
 
     private static Map<String, Object> publicOutput(String action, JsonNode value) {

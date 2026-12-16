@@ -62,7 +62,11 @@ final class IntegrationContractCheck implements ApplicationRunner {
                 .filter(line -> !line.isBlank())
                 .collect(Collectors.toSet());
         if (!actual.equals(expected)) {
-            throw new IllegalStateException("API v1 route mappings do not match the published route list");
+            var missing = new java.util.TreeSet<>(expected);
+            missing.removeAll(actual);
+            var extra = new java.util.TreeSet<>(actual);
+            extra.removeAll(expected);
+            throw new IllegalStateException("API v1 missing=" + missing + ", extra=" + extra);
         }
     }
 }
