@@ -47,6 +47,10 @@ LLM_FILTER_POOL = int(os.environ.get("AGENDO_LLM_FILTER_POOL", "10"))
 HISTORY_MAX_MESSAGES = int(os.environ.get("AGENDO_HISTORY_MAX_MESSAGES", "8"))
 HISTORY_MAX_CHARS = int(os.environ.get("AGENDO_HISTORY_MAX_CHARS", "4000"))
 
+# 选定/暂存文件问答时，答案最多带多少个原文块、多少字符作为证据
+ASK_EVIDENCE_CHUNKS = int(os.environ.get("AGENDO_ASK_EVIDENCE_CHUNKS", "8"))
+ASK_EVIDENCE_CHARS = int(os.environ.get("AGENDO_ASK_EVIDENCE_CHARS", "6000"))
+
 # 混合检索权重（可用请求体覆盖，便于扫参）
 # lex 词法 / vec 向量 / meta 元数据 / cov 查询词在块内的覆盖率
 W_LEX = float(os.environ.get("AGENDO_W_LEX", "0.45"))

@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 
 from . import config, llm
-from .retrieve import search
+from .retrieve import scope_rows, search
 
 SYSTEM_PROMPT = """你是 AgenDo 资料库的检索助手。只能依据给定的资料片段回答，禁止补充片段外的知识。
 规则：
@@ -111,32 +111,65 @@ def ask(
     weights: dict[str, float] | None = None,
     min_score: float | None = None,
     history: list[dict[str, str]] | None = None,
+    asset_ids: list[int] | None = None,
+    upload_id: str | None = None,
 ) -> dict:
     history = normalize_history(history)
     rewritten = rewrite_query(query, history) if history else query
-    result = search(account_id, rewritten, top_k=top_k, weights=weights, min_score=min_score)
+    result = search(
+        account_id,
+        rewritten,
+        top_k=top_k,
+        weights=weights,
+        min_score=min_score,
+        asset_ids=asset_ids,
+        upload_id=upload_id,
+    )
     hits = result["hits"]
-    citations = [
-        {
-            "assetId": h["assetId"],
-            "displayName": h["displayName"],
-            "page": h["page"],
-            "chunkId": h["chunkId"],
-            "excerpt": h["excerpt"][:200],
-            "score": h["score"],
-        }
-        for h in hits
-    ]
+    source_hits = hits
+    if hits and (asset_ids is not None or upload_id):
+        try:
+            source_hits = _expand_scope_hits(account_id, hits, asset_ids=asset_ids, upload_id=upload_id) or hits
+        except Exception:  # 证据扩展失败不影响基本问答
+            source_hits = hits
+    citations = []
+    for h in source_hits:
+        extra: dict[str, object] = {}
+        if upload_id and h["assetId"] == 0:
+            extra = {"source": "upload", "uploadId": upload_id}
+        elif asset_ids is not None:
+            extra = {"source": "selected"}
+        citations.append(
+            {
+                "assetId": h["assetId"],
+                "displayName": h["displayName"],
+                "page": h["page"],
+                "chunkId": h["chunkId"],
+                "excerpt": h["excerpt"][:200],
+                "score": h["score"],
+                **extra,
+            }
+        )
     base = {
         "citations": citations,
         "retrieval": result,
         "rewrittenQuery": rewritten,
         "historyUsed": len(history),
     }
+    if result.get("scope"):
+        base["scope"] = result["scope"]
 
     if not hits:
+        if upload_id and asset_ids is None:
+            empty_text = "这份资料中没有找到与该问题相关的内容。"
+        elif asset_ids is not None and not upload_id:
+            empty_text = "选定的资料中没有找到与该问题相关的内容。"
+        elif upload_id and asset_ids is not None:
+            empty_text = "当前选定的资料中没有找到与该问题相关的内容。"
+        else:
+            empty_text = "资料库里没有找到与该问题相关的内容。"
         return {
-            "answer": "资料库里没有找到与该问题相关的内容。",
+            "answer": empty_text,
             **base,
             "confidence": "none",
             "generator": "none",
@@ -144,8 +177,8 @@ def ask(
 
     if config.LLM_BASE_URL:
         try:
-            text = _llm_answer(query, hits, history)
-            if _valid_citations(text, len(hits)) and _support_ratio(text, citations) >= config.LLM_MIN_SUPPORT:
+            text = _llm_answer(query, source_hits, history)
+            if _valid_citations(text, len(source_hits)) and _support_ratio(text, citations) >= config.LLM_MIN_SUPPORT:
                 return {
                     "answer": text,
                     **base,
@@ -161,6 +194,67 @@ def ask(
         "confidence": "high" if hits[0]["score"] > 0.45 else "medium",
         "generator": "extractive",
     }
+
+
+def _expand_scope_hits(
+    account_id: str,
+    hits: list[dict],
+    *,
+    asset_ids: list[int] | None,
+    upload_id: str | None,
+) -> list[dict]:
+    """选定/暂存文件问答：把命中文件的其他条款也带进证据，避免只看一页就下结论。
+
+    每个文件先放排名命中的那个块（保证 [1] 与检索首位一致），再按页码补其余
+    非标题块；块数与字符数分别受 AGENDO_ASK_EVIDENCE_CHUNKS/CHARS 限制。
+    """
+    rows = scope_rows(account_id, asset_ids=asset_ids, upload_id=upload_id)
+    by_asset: dict[int, list[dict]] = {}
+    for row in rows:
+        by_asset.setdefault(int(row["asset_id"]), []).append(row)
+
+    expanded: list[dict] = []
+    seen: set[tuple[int, int]] = set()
+    budget = config.ASK_EVIDENCE_CHARS
+    limit = max(1, config.ASK_EVIDENCE_CHUNKS)
+    for hit in hits:
+        group = by_asset.get(int(hit["assetId"]), [])
+        if not group:
+            continue
+        first = [row for row in group if row["id"] == hit["chunkId"]]
+        others = sorted(
+            (row for row in group if row["id"] != hit["chunkId"]),
+            key=lambda row: (row.get("page_from") or 1, row["id"]),
+        )
+        body = [row for row in others if row.get("kind") != "heading"]
+        headings = [row for row in others if row.get("kind") == "heading"]
+        for row in [*first, *body, *headings]:
+            if len(expanded) >= limit or budget <= 0:
+                break
+            key = (int(row["asset_id"]), int(row["id"]))
+            if key in seen:
+                continue
+            text = str(row.get("text") or "").strip()
+            if not text:
+                continue
+            if len(text) > budget:
+                text = text[:budget]
+            seen.add(key)
+            expanded.append(
+                {
+                    "assetId": hit["assetId"],
+                    "displayName": hit["displayName"],
+                    "page": row.get("page_from") or 1,
+                    "chunkId": row["id"],
+                    "excerpt": text,
+                    "score": hit["score"],
+                    "purpose": hit.get("purpose") or row.get("purpose") or "",
+                }
+            )
+            budget -= len(text)
+        if len(expanded) >= limit:
+            break
+    return expanded
 
 
 def _extractive_answer(hits: list[dict]) -> str:

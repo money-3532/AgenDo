@@ -298,20 +298,44 @@ def get_chunks(req: Request, asset_id: int) -> tuple[int, Any, dict]:
     return 200, {"items": [chunk_dto(c) for c in store.list_chunks(account["account_id"], asset_id)]}, {}
 
 
+def _asset_ids(body: dict[str, Any]) -> list[int] | None:
+    value = body.get("assetIds")
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(item, int) and not isinstance(item, bool) for item in value):
+        raise ApiError(400, "INVALID_REQUEST", "assetIds 必须是整数数组")
+    return list(value)
+
+
+def _upload_id(body: dict[str, Any]) -> str | None:
+    value = body.get("uploadId")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ApiError(400, "INVALID_REQUEST", "uploadId 必须是字符串")
+    return value.strip()
+
+
 def post_search(req: Request) -> tuple[int, Any, dict]:
     account = req.account()
     body = req.json()
     query = str(body.get("query") or "").strip()
     if not query:
         raise ApiError(400, "INVALID_REQUEST", "query 必填")
-    result = retrieve.search(
-        account["account_id"],
-        query,
-        top_k=int(body["topK"]) if body.get("topK") else None,
-        weights=body.get("weights"),
-        min_score=float(body["minScore"]) if body.get("minScore") is not None else None,
-        asset_ids=body.get("assetIds"),
-    )
+    try:
+        result = retrieve.search(
+            account["account_id"],
+            query,
+            top_k=int(body["topK"]) if body.get("topK") else None,
+            weights=body.get("weights"),
+            min_score=float(body["minScore"]) if body.get("minScore") is not None else None,
+            asset_ids=_asset_ids(body),
+            upload_id=_upload_id(body),
+        )
+    except parse.ParseError as exc:
+        raise ApiError(422, exc.code, str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(400, "INVALID_REQUEST", str(exc)) from exc
     return 200, result, {}
 
 
@@ -329,8 +353,12 @@ def post_ask(req: Request) -> tuple[int, Any, dict]:
             weights=body.get("weights"),
             min_score=float(body["minScore"]) if body.get("minScore") is not None else None,
             history=body.get("history"),
+            asset_ids=_asset_ids(body),
+            upload_id=_upload_id(body),
         )
-    except ValueError as exc:  # history 形状不合法
+    except parse.ParseError as exc:
+        raise ApiError(422, exc.code, str(exc)) from exc
+    except ValueError as exc:  # history/上传/参数形状不合法
         raise ApiError(400, "INVALID_REQUEST", str(exc)) from exc
     return 200, result, {}
 

@@ -14,7 +14,7 @@ from unittest import mock
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
-from agendo import answer, embed, llm_filter, localenv, retrieve  # noqa: E402
+from agendo import answer, embed, llm_filter, localenv, retrieve, sources  # noqa: E402
 
 
 def row(chunk_id: int, text: str, *, page: int, kind: str, asset_id: int = 1,
@@ -32,6 +32,73 @@ def row(chunk_id: int, text: str, *, page: int, kind: str, asset_id: int = 1,
         "text": text,
         "vec": embed.get_embedder().embed_one(text).astype("float32").tobytes(),
     }
+
+
+class UploadSourceTest(unittest.TestCase):
+    def test_upload_rows_are_transient(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "note.txt"
+            path.write_text("1. 报名截止 2099-09-12。\n2. 集合地点东门。\n", encoding="utf-8")
+            rows = sources.rows_from_upload(
+                {"path": str(path), "media_type": "text/plain", "file_name": "note.txt"}
+            )
+            self.assertTrue(rows)
+            self.assertTrue(all(r["asset_id"] == 0 and r["id"] < 0 for r in rows))
+            result = retrieve.search_rows(rows, "报名截止")
+            self.assertTrue(result["hits"])
+            self.assertEqual(result["hits"][0]["displayName"], "note.txt")
+
+    def test_selected_ask_carries_scope(self):
+        hit = {
+            "assetId": 7,
+            "displayName": "场馆运营手册",
+            "page": 2,
+            "chunkId": 11,
+            "excerpt": "2. 闭馆时间为每日 21:30。",
+            "score": 0.6,
+            "purpose": "2026 版场馆运营规范",
+        }
+        with mock.patch.object(answer, "search", return_value={"hits": [hit], "scope": {"mode": "selected"}}) as search, \
+             mock.patch.object(answer, "scope_rows", return_value=[]), \
+             mock.patch.object(answer.config, "LLM_BASE_URL", ""):
+            result = answer.ask("account", "几点闭馆", asset_ids=[7])
+        self.assertEqual(search.call_args.kwargs["asset_ids"], [7])
+        self.assertEqual(result["citations"][0]["source"], "selected")
+        self.assertEqual(result["scope"]["mode"], "selected")
+
+    def test_upload_citation_points_to_upload(self):
+        hit = {
+            "assetId": 0,
+            "displayName": "note.txt",
+            "page": 1,
+            "chunkId": -1,
+            "excerpt": "1. 报名截止 2099-09-12。",
+            "score": 0.5,
+            "purpose": "",
+        }
+        with mock.patch.object(answer, "search", return_value={"hits": [hit]}) as search, \
+             mock.patch.object(answer, "scope_rows", return_value=[]), \
+             mock.patch.object(answer.config, "LLM_BASE_URL", ""):
+            result = answer.ask("account", "报名截止哪天", upload_id="u1")
+        self.assertEqual(search.call_args.kwargs["upload_id"], "u1")
+        self.assertEqual(result["citations"][0]["source"], "upload")
+        self.assertEqual(result["citations"][0]["uploadId"], "u1")
+
+
+class EvidenceExpansionTest(unittest.TestCase):
+    def test_hit_chunk_first_then_other_chunks(self):
+        rows = [
+            row(1, "1. 领取三脚架须出示登记回执。", page=1, kind="clause", asset_id=7),
+            row(2, "2. 归还三脚架时须附借用确认单。", page=2, kind="clause", asset_id=7),
+        ]
+        hit = {
+            "assetId": 7, "displayName": "观测器材借还手册", "page": 2, "chunkId": 2,
+            "excerpt": "2. 归还三脚架时须附借用确认单。", "score": 0.6, "purpose": "",
+        }
+        with mock.patch.object(answer, "scope_rows", return_value=rows):
+            expanded = answer._expand_scope_hits("account", [hit], asset_ids=[7], upload_id=None)
+        self.assertEqual([item["chunkId"] for item in expanded], [2, 1])
+        self.assertEqual([item["page"] for item in expanded], [2, 1])
 
 
 class LocalEnvTest(unittest.TestCase):

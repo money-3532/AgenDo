@@ -125,8 +125,8 @@ score = w_lex * sat( BM25(q, chunk) )        # 词法：原文里真的有这些
 | DELETE | `/api/v1/assets/{id}` | 软删，**立即移出索引** |
 | GET | `/api/v1/assets/{id}/document` | 解析状态、页数、分块数 |
 | GET | `/api/v1/assets/{id}/chunks` | 分块正文（前端溯源高亮） |
-| POST | `/api/v1/retrieval/search` | `{query, topK, weights?, minScore?, assetIds?}` |
-| POST | `/api/v1/assistant/ask` | 同上，返回 `answer + citations` |
+| POST | `/api/v1/retrieval/search` | `{query, topK, weights?, minScore?, assetIds?, uploadId?}` |
+| POST | `/api/v1/assistant/ask` | 同上，可带 `history`，返回 `answer + citations`；支持选定文件/暂存附件范围，见 §17 |
 | GET | `/api/v1/healthz` | 状态与统计 |
 
 写请求需要 `X-CSRF-Token`；`asset` / `document` / `chunk` 已按接口文档转成 camelCase DTO。
@@ -547,7 +547,7 @@ LLM 回答返回后不是直接采信，而是过两道检查：
 | `AGENDO_HISTORY_MAX_MESSAGES` | `8` | 多轮保留条数 |
 
 ```bash
-python tools/test_rag_units.py        # 20 个纯函数单测，无网络
+python tools/test_rag_units.py        # 26 个纯函数单测，无网络
 python tools/smoke_test.py            # 自带 A/B 账号与隔离语料，可独立跑
 python tools/eval_v2.py               # 22 条端到端用例
 ```
@@ -617,7 +617,62 @@ page 2/2、generation 8/8、citation_support 8/8、refusal 4/4、dedupe 1/1、le
 
 ### 16.3 本次没覆盖的部分
 
-调优集的 16 道生成题里有 `mode: "selected"`（只分析选定文件）和 T-G16 的当轮暂存附件，
-2 道抽取题和 2 道事项回归需要 `/api/v1/agent/analyze` 与待办确认/撤销；
-这些入口属于 Java 后端（`AgentAnalysisService` + `operations`），当前 RAG HTTP 服务
-只有检索/问答，没有对应端点，所以只完成了检索部分的严格评估。
+调优集 16 道生成题中的 `mode: "selected"` 和 T-G16 的当轮暂存附件，现在 RAG HTTP 服务
+已经支持对应入口（见 §17），并对手工抽样的 T-G03/T-G05/T-G09/T-G11/T-G14/T-G16
+做了验证；暂未为 16 道生成题写完整的自动评分脚本。2 道抽取题和 2 道事项回归仍需要
+Java 后端的 `/api/v1/agent/analyze` 与待办确认/撤销能力，不在本 HTTP 服务范围内。
+
+---
+
+## 17. 选定文件与暂存附件问答
+
+`/retrieval/search` 和 `/assistant/ask` 除了默认资料库范围，还支持两种显式范围。
+
+### 17.1 `assetIds`：只分析选中的已保存文件
+
+```json
+{
+  "query": "我只借三脚架，这份手册上领用与归还分别要带什么？",
+  "assetIds": [10]
+}
+```
+
+- 只检索传入的 asset（必须属于当前账号），**即使 `inLibrary=false` 也可以**；
+- 不传 `assetIds` 时仍只搜 `inLibrary=true` 的资料库；
+- 检索响应和问答响应都会带 `scope.mode = "selected"`；
+- 引用里的 `source` 为 `"selected"`。
+
+### 17.2 `uploadId`：只分析这一轮暂存上传
+
+上传接口返回的 `uploadId` 可以直接传给搜索/问答：
+
+```json
+{
+  "query": "这份临时备用清单读出备用观测点",
+  "uploadId": "9ceb3d15-2206-452e-a3bd-fb57d4191f84"
+}
+```
+
+- 暂存文件按与入库相同的解析/切块/向量化流程在**请求内**处理，不创建 asset、不写索引；
+- 上传命中用 `assetId = 0`、`chunkId < 0` 表示，引用带 `source: "upload"` 和 `uploadId`；
+- 暂存文件不存在或过期返回 400，解析失败返回 422。
+
+### 17.3 选定文件的多块证据
+
+选定/暂存范围下，`/assistant/ask` 不再只拿"一个文件一条摘录"，而是把命中文件的
+其他非标题条款也补进 LLM 上下文（先放命中块，再按页码补），让跨页问题能同时看到
+领取和归还、报名和集合等信息。上限由两个环境变量控制：
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `AGENDO_ASK_EVIDENCE_CHUNKS` | `8` | 最多带多少块证据 |
+| `AGENDO_ASK_EVIDENCE_CHARS` | `6000` | 证据总字符预算 |
+
+`answer.citations` 会按块给出多条引用（同一文件可能有多页），`[1]` 仍指向检索首位块。
+LLM 筛选开关在选定/暂存范围下不启用（文件已经是用户指定的，只做证据扩展）。
+
+手工验证（调优集 v2，DeepSeek）：
+- T-G03 日期缺失：回答"报名顺延至 2099-09-12，但未设置具体截止时刻"；
+- T-G05 跨页：同时答出"领取要登记回执"和"归还要附借用确认单"；
+- T-G16 暂存附件：答出"备用观测点是钟楼顶层"，引用 `source=upload`；
+- 回归：`eval_v2.py` 22/22、`run_tuning.py` 22/22、`smoke_test.py` 全通过、单测 26/26。

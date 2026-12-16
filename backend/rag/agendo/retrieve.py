@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from . import config, embed, llm_filter, rerank, store
+from . import config, embed, llm_filter, rerank, sources, store
 
 
 @dataclass
@@ -181,6 +181,26 @@ def _rerank_pool(query: str, per_asset: dict[int, list[tuple[float, dict[str, fl
     return {flat[i][2]["id"]: float(scores[i]) for i in range(len(flat))}
 
 
+def scope_rows(
+    account_id: str,
+    *,
+    asset_ids: list[int] | None = None,
+    upload_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """按范围取可检索行：默认资料库；assetIds 只取选中文件；uploadId 取本轮暂存上传。"""
+    rows: list[dict[str, Any]] = []
+    if upload_id:
+        upload = store.get_upload(account_id, upload_id)
+        if not upload:
+            raise ValueError("暂存文件不存在或已过期")
+        rows.extend(sources.rows_from_upload(upload))
+    if asset_ids is not None:
+        rows.extend(store.load_index(account_id, asset_ids=asset_ids))
+    elif not upload_id:
+        rows.extend(store.load_index(account_id))
+    return rows
+
+
 def search(
     account_id: str,
     query: str,
@@ -189,23 +209,34 @@ def search(
     weights: dict[str, float] | None = None,
     min_score: float | None = None,
     asset_ids: list[int] | None = None,
+    upload_id: str | None = None,
 ) -> dict[str, Any]:
-    rows = store.load_index(account_id)
-    if asset_ids is not None:
-        allowed = set(asset_ids)
-        rows = [r for r in rows if r["asset_id"] in allowed]
+    """检索。
+
+    - 默认：只搜已入库资料（inLibrary=true）；
+    - assetIds：只搜选中的已保存文件（允许未入库文件）；
+    - uploadId：把本轮暂存上传作为唯一/附加来源，不落库。
+    """
+    rows = scope_rows(account_id, asset_ids=asset_ids, upload_id=upload_id)
 
     limit = top_k or config.DEFAULT_TOP_K
     pool = limit
     if config.LLM_FILTER and config.LLM_BASE_URL:
         pool = max(limit, config.LLM_FILTER_POOL)
     result = search_rows(rows, query, top_k=pool, weights=weights, min_score=min_score)
-    if config.LLM_FILTER and config.LLM_BASE_URL and result.get("hits"):
+    if config.LLM_FILTER and config.LLM_BASE_URL and result.get("hits") and not upload_id and asset_ids is None:
         try:
             result = llm_filter.filter_hits(query, result, top_k=limit)
         except Exception:  # 筛选不可用不影响规则检索
             result = dict(result)
             result["hits"] = result["hits"][:limit]
+    if upload_id or asset_ids is not None:
+        result["scope"] = {
+            "mode": "mixed" if upload_id and asset_ids is not None
+            else ("upload" if upload_id else "selected"),
+            "assetIds": asset_ids,
+            "uploadId": upload_id,
+        }
     return result
 
 

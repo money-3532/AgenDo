@@ -231,6 +231,23 @@ def pop_upload(account_id: str, upload_id: str) -> dict[str, Any] | None:
     return row_to_dict(row)
 
 
+def get_upload(account_id: str, upload_id: str) -> dict[str, Any] | None:
+    """只读暂存文件（不消费），供"仅分析这一轮附件"使用。"""
+    with connect() as conn:
+        row = conn.execute(
+            "select * from uploads where id = ? and account_id = ?", (upload_id, account_id)
+        ).fetchone()
+    data = row_to_dict(row)
+    if not data:
+        return None
+    try:
+        if datetime.fromisoformat(data["expires_at"]) < datetime.now(timezone.utc):
+            return None
+    except (KeyError, TypeError, ValueError):
+        pass
+    return data
+
+
 # ---------------------------------------------------------------- assets
 
 def create_asset(
@@ -449,20 +466,26 @@ def list_chunks(account_id: str, asset_id: int) -> list[dict[str, Any]]:
     return [row_to_dict(r) for r in rows]  # type: ignore[misc]
 
 
-def load_index(account_id: str) -> list[dict[str, Any]]:
-    """取出该账号所有可检索分块（含向量 blob 与文件元数据）。"""
-    with connect() as conn:
-        rows = conn.execute(
-            """select c.id, c.asset_id, c.text, c.heading_path, c.page_from, c.page_to,
+def load_index(account_id: str, asset_ids: list[int] | None = None) -> list[dict[str, Any]]:
+    """取出该账号可检索分块；asset_ids 非空时只取这些文件（可含未入库的选中文件）。"""
+    sql = """select c.id, c.asset_id, c.kind, c.text, c.heading_path, c.page_from, c.page_to,
                       a.display_name, a.purpose, a.keywords, v.vec
                  from chunks c
                  join assets a on a.id = c.asset_id
                  join documents d on d.id = c.document_id
                  join vectors v on v.chunk_id = c.id
-                where c.account_id = ? and a.deleted_at is null and a.in_library = 1
-                  and d.status = 'READY'""",
-            (account_id,),
-        ).fetchall()
+                where c.account_id = ? and a.deleted_at is null and d.status = 'READY'"""
+    args: list[Any] = [account_id]
+    if asset_ids is None:
+        sql += " and a.in_library = 1"
+    else:
+        if not asset_ids:
+            return []
+        marks = ",".join("?" for _ in asset_ids)
+        sql += f" and a.id in ({marks})"
+        args.extend(int(asset_id) for asset_id in asset_ids)
+    with connect() as conn:
+        rows = conn.execute(sql, args).fetchall()
     out = []
     for r in rows:
         item = dict(r)
