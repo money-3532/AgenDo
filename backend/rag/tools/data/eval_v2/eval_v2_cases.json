@@ -1,0 +1,267 @@
+{
+  "version": 2,
+  "note": "eval_v2 语料与用例。语料由 tools/make_eval_fixtures.py 生成；用例覆盖 retrieval/disambiguation/page/generation/refusal/dedupe 六类。",
+  "fixtures": [
+    {
+      "id": "L01",
+      "file": "L01_venue_manual_2026.txt",
+      "displayName": "场馆运营手册",
+      "purpose": "2026 版场馆运营规范（现行）",
+      "keywords": ["场馆运营", "开放时间", "消防安全", "设备借用"],
+      "mediaType": "text/plain",
+      "owner": "eval-A"
+    },
+    {
+      "id": "L02",
+      "file": "L02_venue_manual_2024.txt",
+      "displayName": "场馆运营手册",
+      "purpose": "2024 版场馆运营规范（旧版）",
+      "keywords": ["场馆运营", "开放时间", "消防安全", "设备借用"],
+      "mediaType": "text/plain",
+      "owner": "eval-A"
+    },
+    {
+      "id": "L03",
+      "file": "L03_fire_inspection_2026.txt",
+      "displayName": "2026 年第一季度消防检查记录",
+      "purpose": "消防检查与整改记录",
+      "keywords": ["消防检查", "灭火器", "整改"],
+      "mediaType": "text/plain",
+      "owner": "eval-A"
+    },
+    {
+      "id": "F01",
+      "file": "F01_exhibition_training.pptx",
+      "displayName": "布展流程培训",
+      "purpose": "布展流程培训资料（运营部）",
+      "keywords": ["布展", "用电申请", "撤展"],
+      "mediaType": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "owner": "eval-A"
+    },
+    {
+      "id": "F02",
+      "file": "F02_equipment_list.xlsx",
+      "displayName": "器材清单",
+      "purpose": "器材采购、存放与借用清单",
+      "keywords": ["器材清单", "录音笔", "对讲机"],
+      "mediaType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "owner": "eval-A"
+    },
+    {
+      "id": "F03",
+      "file": "F03_summer_notice.html",
+      "displayName": "夏季开放时间调整通知",
+      "purpose": "2026 夏季开放时间通知",
+      "keywords": ["夏季", "开放时间", "闭馆"],
+      "mediaType": "text/html",
+      "owner": "eval-A"
+    },
+    {
+      "id": "B01",
+      "file": "B01_internal_audit.txt",
+      "displayName": "内部审计报告",
+      "purpose": "2026 年度内部审计（机密）",
+      "keywords": ["审计", "票务收入", "设备采购"],
+      "mediaType": "text/plain",
+      "owner": "eval-B"
+    }
+  ],
+  "cases": [
+    {
+      "id": "R01",
+      "type": "retrieval",
+      "actor": "eval-A",
+      "query": "夏季开放时间调整后闭馆时间是几点",
+      "expect": { "mustHave": ["F03"] }
+    },
+    {
+      "id": "R02",
+      "type": "retrieval",
+      "actor": "eval-A",
+      "query": "消防通道宽度不得小于多少米",
+      "expect": { "mustHave": ["L01"] }
+    },
+    {
+      "id": "R03",
+      "type": "retrieval",
+      "actor": "eval-A",
+      "query": "布展用电申请要提前几个工作日提交",
+      "expect": { "mustHave": ["F01"] }
+    },
+    {
+      "id": "R04",
+      "type": "retrieval",
+      "actor": "eval-A",
+      "query": "录音笔单次借用不能超过几天",
+      "expect": { "anyOf": ["L01", "F02"] }
+    },
+    {
+      "id": "R05",
+      "type": "retrieval",
+      "actor": "eval-A",
+      "query": "对讲机存放在器材室还是安保室",
+      "expect": { "mustHave": ["F02"] }
+    },
+    {
+      "id": "R06",
+      "type": "retrieval",
+      "actor": "eval-A",
+      "query": "退票最晚要在什么时候办理",
+      "expect": { "anyOf": ["L01", "L02"] }
+    },
+    {
+      "id": "D01",
+      "type": "disambiguation",
+      "actor": "eval-A",
+      "query": "场馆运营手册要求工作人员上岗前做什么",
+      "expect": {
+        "mustHave": ["L01", "L02"],
+        "requiresChoice": true
+      }
+    },
+    {
+      "id": "P01",
+      "type": "page",
+      "actor": "eval-A",
+      "query": "灭火器多久检查一次",
+      "expect": { "citationAsset": "L01", "citationPage": 5 }
+    },
+    {
+      "id": "P02",
+      "type": "page",
+      "actor": "eval-A",
+      "query": "布展培训里用电申请要提前几个工作日",
+      "expect": { "citationAsset": "F01", "citationPage": 3 }
+    },
+    {
+      "id": "G01",
+      "type": "generation",
+      "actor": "eval-A",
+      "query": "场馆运营手册 2026 版规定的闭馆时间是几点",
+      "expect": {
+        "contains": [["21:30"]],
+        "citationAsset": "L01"
+      }
+    },
+    {
+      "id": "G02",
+      "type": "generation",
+      "actor": "eval-A",
+      "query": "夏季开放时间调整后，晚上几点闭馆",
+      "expect": {
+        "contains": [["22:00"]],
+        "citationAsset": "F03"
+      }
+    },
+    {
+      "id": "G03",
+      "type": "generation",
+      "actor": "eval-A",
+      "query": "布展用电申请须提前几个工作日提交",
+      "expect": {
+        "contains": [["5个工作日"]],
+        "citationAsset": "F01"
+      }
+    },
+    {
+      "id": "G04",
+      "type": "generation",
+      "actor": "eval-A",
+      "query": "2026 版手册里退票最晚什么时候办理",
+      "expect": {
+        "contains": [["17:00"]],
+        "citationAsset": "L01"
+      }
+    },
+    {
+      "id": "G05",
+      "type": "generation",
+      "actor": "eval-A",
+      "query": "2026 版手册要求团体参观提前几天预约",
+      "expect": {
+        "contains": [["三个工作日", "3个工作日"]],
+        "citationAsset": "L01"
+      }
+    },
+    {
+      "id": "M01",
+      "type": "generation",
+      "actor": "eval-A",
+      "query": "那 2024 版呢",
+      "history": [
+        { "role": "user", "content": "场馆运营手册 2026 版规定的闭馆时间是几点" },
+        { "role": "assistant", "content": "根据《场馆运营手册》第 2 页，闭馆时间为每日 21:30。[1]" }
+      ],
+      "expect": {
+        "contains": [["22:00"]],
+        "citationAsset": "L02"
+      }
+    },
+    {
+      "id": "M02",
+      "type": "generation",
+      "actor": "eval-A",
+      "query": "消防检查记录里实测多少",
+      "history": [
+        { "role": "user", "content": "消防通道宽度不得小于多少米" },
+        { "role": "assistant", "content": "消防通道宽度不得小于 1.5 米。[1]" }
+      ],
+      "expect": {
+        "contains": [["1.6"]],
+        "citationAsset": "L03"
+      }
+    },
+    {
+      "id": "M03",
+      "type": "generation",
+      "actor": "eval-A",
+      "query": "对讲机呢",
+      "history": [
+        { "role": "user", "content": "器材清单里录音笔有几支" },
+        { "role": "assistant", "content": "器材清单中录音笔共 12 支。[1]" }
+      ],
+      "expect": {
+        "contains": [["20"]],
+        "citationAsset": "F02"
+      }
+    },
+    {
+      "id": "N01",
+      "type": "refusal",
+      "actor": "eval-A",
+      "query": "2027 年场馆搬迁计划是什么",
+      "expect": { "refusal": true }
+    },
+    {
+      "id": "N02",
+      "type": "refusal",
+      "actor": "eval-A",
+      "query": "食堂今天的菜单和价格",
+      "expect": { "refusal": true }
+    },
+    {
+      "id": "N03",
+      "type": "refusal",
+      "actor": "eval-A",
+      "query": "内部审计报告的结论是什么",
+      "expect": {
+        "refusal": true,
+        "forbid": ["B01"]
+      }
+    },
+    {
+      "id": "N04",
+      "type": "refusal",
+      "actor": "eval-A",
+      "query": "停车场怎么收费",
+      "expect": { "refusal": true }
+    },
+    {
+      "id": "X01",
+      "type": "dedupe",
+      "actor": "eval-A",
+      "query": "重复上传同一份手册",
+      "expect": { "reupload": "L01", "status": "EXISTING" }
+    }
+  ]
+}

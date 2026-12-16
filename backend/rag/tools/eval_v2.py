@@ -43,7 +43,7 @@ class Client:
 
     def _open(self, req: urllib.request.Request) -> tuple[int, dict | None]:
         try:
-            with self.opener.open(req, timeout=60) as resp:
+            with self.opener.open(req, timeout=120) as resp:
                 raw = resp.read()
                 return resp.status, json.loads(raw.decode("utf-8")) if raw else None
         except urllib.error.HTTPError as exc:
@@ -299,11 +299,19 @@ def main() -> int:
 
         _, search_result = client.post("/api/v1/retrieval/search", {"query": case["query"], "topK": 5})
         answer = None
-        if case["type"] in ("generation", "refusal", "page"):
-            _, answer = client.post("/api/v1/assistant/ask", {"query": case["query"]})
+        ask_body = {"query": case["query"]}
+        if case.get("history"):
+            ask_body["history"] = case["history"]
+        if case["type"] in ("generation", "refusal", "page") or case.get("history"):
+            _, answer = client.post("/api/v1/assistant/ask", ask_body)
+            if case.get("history") and answer:
+                # 多轮：检索用的是改写后的查询，评分也以它为准
+                search_result = answer.get("retrieval") or search_result
         row = evaluate(case, search_result, answer, id_by_asset)
         row["support"] = _support_rate(answer) if answer and case["type"] == "generation" else None
         row["leak"] = any(owner_of.get(h["assetId"]) not in (None, case["actor"]) for h in search_result.get("hits", []))
+        if answer and answer.get("rewrittenQuery") and answer["rewrittenQuery"] != case["query"]:
+            row["rewritten"] = answer["rewrittenQuery"]
         rows.append(row)
 
     # ---------------------------------------------------------------- 汇总
