@@ -12,6 +12,10 @@ import sys
 import urllib.error
 import urllib.request
 from http.cookiejar import CookieJar
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND_DIR))
 
 BOUNDARY = "----agendo-smoke-boundary"
 
@@ -24,7 +28,7 @@ class Client:
 
     def _open(self, req: urllib.request.Request) -> tuple[int, dict | None]:
         try:
-            with self.opener.open(req, timeout=30) as resp:
+            with self.opener.open(req, timeout=120) as resp:
                 raw = resp.read()
                 return resp.status, json.loads(raw.decode("utf-8")) if raw else None
         except urllib.error.HTTPError as exc:
@@ -77,6 +81,40 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
     return ok
 
 
+def ensure_accounts(names: tuple[str, ...] = ("A", "B")) -> None:
+    """冒烟测试自带账号，不依赖 02-tuning 的 seed 脚本。"""
+    from agendo import store
+
+    store.init_db()
+    for name in names:
+        store.ensure_account(name, name)
+
+
+def seed_b(client: "Client") -> None:
+    """B 账号需要一份自己的资料，用来验证跨账号隔离；缺失时自动建档。"""
+    client.login("B")
+    _, listing = client.get("/api/v1/assets")
+    if any(item["displayName"] == "排练室钥匙交接" for item in listing["items"]):
+        return
+    content = (
+        "排练室钥匙交接说明\n\n"
+        "1. 排练室钥匙由当日值班人员保管，交接时双方签字。\n"
+        "2. 钥匙遗失须当日上报行政组。\n"
+    ).encode("utf-8")
+    upload = client.upload("排练室钥匙交接.txt", content, "text/plain")
+    status, created = client.post(
+        "/api/v1/assets",
+        {
+            "uploadId": upload["id"],
+            "displayName": "排练室钥匙交接",
+            "purpose": "排练室钥匙交接流程",
+            "keywords": ["排练室", "钥匙"],
+            "inLibrary": True,
+        },
+    )
+    assert status in (200, 201), f"B 账号建档失败 {status} {created}"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default="http://127.0.0.1:8011")
@@ -84,6 +122,7 @@ def main() -> int:
 
     passed = True
     client = Client(args.base)
+    ensure_accounts()
 
     print("1) 账号 A 上传一份新资料")
     client.login("A")
@@ -136,9 +175,10 @@ def main() -> int:
     passed &= check("不再命中", all(h["assetId"] != asset_id for h in result["hits"]))
 
     print("6) 账号隔离")
+    seed_b(client)
     client.login("B")
     status, result = client.post("/api/v1/retrieval/search", {"query": "排练室钥匙交接", "topK": 5})
-    passed &= check("B 能看到自己的 D05", bool(result["hits"]))
+    passed &= check("B 能看到自己的资料", bool(result["hits"]))
     client.login("A")
     status, result = client.post("/api/v1/retrieval/search", {"query": "排练室钥匙交接", "topK": 5})
     passed &= check("A 看不到 B 的文件", len(result["hits"]) == 0, f"hits={len(result['hits'])}")

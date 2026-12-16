@@ -4,10 +4,12 @@
     python tools/run_tuning.py --sweep             # 扫一遍权重/阈值，找最稳的组合
     python tools/run_tuning.py --base http://127.0.0.1:8011
 
-判定口径（对齐 README 的"检索先跑起"）：
+判定口径（对齐调优集 v2 的 README）：
 - offer_matches        : 目标文件全部进前 5
 - clarify_or_offer...  : 目标进前 5，且 requiresChoice=true
 - no_result            : 返回空列表
+- firstAssetIds        : 配置了就先核对首位命中
+- excludedAssetIds     : 候选（前 5）里不得出现排除项
 - 跨账号泄露           : A 账号结果里出现 B 账号的文件 -> 必须为 0
 """
 from __future__ import annotations
@@ -71,14 +73,21 @@ def evaluate(case: dict, result: dict, did_of: dict[int, str], owner_of: dict[in
     expected = case["expected"]
     relevant = expected.get("relevantAssetIds") or []
     action = expected["action"]
+    excluded = expected.get("excludedAssetIds") or []
+    first = expected.get("firstAssetIds") or []
 
     top5 = got[:5]
+    excluded_hit = [asset for asset in excluded if asset in top5]
     if action == "no_result":
         passed = len(got) == 0
     elif action == "clarify_or_offer_choices":
         passed = all(asset in top5 for asset in relevant) and bool(result.get("requiresChoice"))
     else:  # offer_matches
         passed = bool(got) and all(asset in top5 for asset in relevant)
+    # 调优集 v2 的额外约束：首位必须命中、排除项不得出现
+    if first:
+        passed = passed and bool(top5) and top5[0] in first
+    passed = passed and not excluded_hit
 
     leaks = [h["assetId"] for h in hits if owner_of.get(h["assetId"]) not in (None, actor)]
     rank = next((i + 1 for i, aid in enumerate(got) if aid in relevant), None)
@@ -89,6 +98,9 @@ def evaluate(case: dict, result: dict, did_of: dict[int, str], owner_of: dict[in
         "passed": passed,
         "got": got,
         "relevant": relevant,
+        "first": first,
+        "excluded": excluded,
+        "excludedHit": excluded_hit,
         "rank": rank,
         "leak": bool(leaks),
         "requiresChoice": bool(result.get("requiresChoice")),
@@ -123,6 +135,7 @@ def summarize(rows: list[dict]) -> dict:
     total = len(rows)
     passed = sum(1 for r in rows if r["passed"])
     ranked = [r for r in rows if r["relevant"]]
+    first_rows = [r for r in rows if r["first"]]
     return {
         "pass": passed,
         "total": total,
@@ -130,6 +143,9 @@ def summarize(rows: list[dict]) -> dict:
         "leaks": sum(1 for r in rows if r["leak"]),
         # MRR 只统计"有目标文件"的题，无结果题不该稀释它
         "mrr": sum(1 / r["rank"] for r in ranked if r["rank"]) / len(ranked) if ranked else 0.0,
+        "first": sum(1 for r in first_rows if r["rank"] == 1),
+        "firstTotal": len(first_rows),
+        "excludedHits": sum(len(r["excludedHit"]) for r in rows),
     }
 
 
@@ -140,6 +156,10 @@ def print_table(rows: list[dict]) -> None:
             f"{r['id']:<8}{r['action']:<26}{'OK' if r['passed'] else 'FAIL':<6}"
             f"{str(r['rank'] or '-'):<6}{r['topScore']:<8.3f}{r['secondScore']:<8.3f}{r['count']:<3}{r['got']}"
         )
+        if r["first"] and (not r["got"] or r["got"][0] not in r["first"]):
+            print(f"         !! 首位不命中 期望 {r['first']} 实际 {r['got'][0] if r['got'] else '-'}")
+        if r["excludedHit"]:
+            print(f"         !! 误推荐排除项 {r['excludedHit']}")
         if r["leak"]:
             print("         !! 跨账号泄露")
 
@@ -179,7 +199,8 @@ def main() -> int:
         print_table(rows)
         s = summarize(rows)
         print(
-            f"\n通过 {s['pass']}/{s['total']}  通过率 {s['rate']:.0%}  MRR {s['mrr']:.3f}  跨账号泄露 {s['leaks']}"
+            f"\n通过 {s['pass']}/{s['total']}  通过率 {s['rate']:.0%}  MRR {s['mrr']:.3f}  "
+            f"首位命中 {s['first']}/{s['firstTotal']}  误推荐 {s['excludedHits']}  跨账号泄露 {s['leaks']}"
         )
         return 0 if s["pass"] == s["total"] and s["leaks"] == 0 else 1
 
@@ -191,7 +212,7 @@ def main() -> int:
             continue
         rows = run_once(client, cases, did_of, owner_of, {"lex": wl, "vec": wv, "meta": wm}, ms)
         s = summarize(rows)
-        key = (s["pass"], -s["leaks"], s["mrr"])
+        key = (s["pass"], -s["leaks"], -s["excludedHits"], s["mrr"])
         if best is None or key > best[0]:
             best = (key, rows, s, (wl, wv, wm, ms))
     assert best
@@ -199,7 +220,8 @@ def main() -> int:
     print_table(rows)
     print(
         f"\n最佳权重 lex={params[0]} vec={params[1]} meta={params[2]} minScore={params[3]}  "
-        f"通过 {s['pass']}/{s['total']}  MRR {s['mrr']:.3f}  泄露 {s['leaks']}"
+        f"通过 {s['pass']}/{s['total']}  MRR {s['mrr']:.3f}  "
+        f"首位命中 {s['first']}/{s['firstTotal']}  误推荐 {s['excludedHits']}  泄露 {s['leaks']}"
     )
     return 0
 

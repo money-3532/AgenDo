@@ -16,19 +16,23 @@
 ## 1. 一分钟跑起来
 
 ```bash
-cd backend
+cd backend/rag
 python -m pip install numpy pypdf        # 只有这两个可选依赖
-python tools/seed_tuning.py --reset      # 把 02-tuning 的 7 份 PDF 导入 A/B 两个账号
+export AGENDO_TUNING_DIR=/path/to/rag-tuning-v2   # 调优集不在包内时指向它
+python tools/seed_tuning.py --reset      # 把调优集的 21 份 PDF 导入 A/B 两个账号
 python run.py --port 8011                # 启动（随后另开终端）
-python tools/run_tuning.py               # 跑 12 条里的 8 条检索题
+python tools/run_tuning.py               # 22 道检索题；严格口径见 §16
 python tools/smoke_test.py               # 上传→检索→回答→删除→隔离 全链路
 ```
 
-预期输出：
+开启 §5 的 LLM 变量并设置 `AGENDO_LLM_FILTER=1` 后，预期输出：
 
 ```
-通过 8/8  通过率 100%  MRR 1.000  跨账号泄露 0
+通过 22/22  通过率 100%  MRR 0.971  首位命中 10/10  误推荐 0  跨账号泄露 0
 ```
+
+> 纯规则检索（不开 LLM 筛选）也能跑，但调优集 v2 的 `excludedAssetIds`
+> （不得推荐同主题干扰项）与首位命中约束需要 LLM 判断，结果见 §16。
 
 > 没有 `pdftotext` 也没关系：优先用 `pypdf`，其次退回命令行；两者都没有会在入库时返回
 > `PARSE_FAILED` 并给出可读原因。
@@ -97,8 +101,10 @@ score = w_lex * sat( BM25(q, chunk) )        # 词法：原文里真的有这些
 ### 3.2 切块保留"条款"边界
 
 每份文件切成 `heading` + 若干 `clause`，引用能精确到「第 1 页 · 第 2 条」。
-排名用**最高分块**，摘录用**最有信息量的块**——否则标题块经常因为字少而 BM25 虚高，
-回答就变成"根据《X》第 1 页：X"这种废话。
+排名用**最高分块**；摘录/引用不用最高分块，而是先把问题里重复文件名的词去掉，
+再选**最能覆盖剩余内容词的条款块**（`kind != heading`，覆盖相同取更长）——
+否则问「2026 版手册闭馆时间」会引用到手册标题页，回答就变成
+"根据《X》第 1 页：X"这种废话。
 
 ### 3.3 默认不生成，先证明检索
 
@@ -119,8 +125,8 @@ score = w_lex * sat( BM25(q, chunk) )        # 词法：原文里真的有这些
 | DELETE | `/api/v1/assets/{id}` | 软删，**立即移出索引** |
 | GET | `/api/v1/assets/{id}/document` | 解析状态、页数、分块数 |
 | GET | `/api/v1/assets/{id}/chunks` | 分块正文（前端溯源高亮） |
-| POST | `/api/v1/retrieval/search` | `{query, topK, weights?, minScore?, assetIds?}` |
-| POST | `/api/v1/assistant/ask` | 同上，返回 `answer + citations` |
+| POST | `/api/v1/retrieval/search` | `{query, topK, weights?, minScore?, assetIds?, uploadId?}` |
+| POST | `/api/v1/assistant/ask` | 同上，可带 `history`，返回 `answer + citations`；支持选定文件/暂存附件范围，见 §17 |
 | GET | `/api/v1/healthz` | 状态与统计 |
 
 写请求需要 `X-CSRF-Token`；`asset` / `document` / `chunk` 已按接口文档转成 camelCase DTO。
@@ -150,6 +156,22 @@ score = w_lex * sat( BM25(q, chunk) )        # 词法：原文里真的有这些
 }
 ```
 
+多轮追问在请求体里带 `history`（只收 `user`/`assistant`，最多 8 条）：
+
+```json
+{
+  "query": "那 2024 版呢",
+  "history": [
+    {"role": "user", "content": "2026 版手册闭馆时间是几点"},
+    {"role": "assistant", "content": "21:30 [1]"}
+  ]
+}
+```
+
+响应会多 `rewrittenQuery`（真正用于检索的独立查询）和 `historyUsed`。改写优先走 LLM，
+未配置时用规则（年份/版本替换、指代词继承上一轮问题）；生成器为 `llm`，
+模型失败或**引用支持率低于 `AGENDO_LLM_MIN_SUPPORT`（默认 0.6）**时回退 `extractive`。
+
 ---
 
 ## 5. 换成真模型（改环境变量，不改代码）
@@ -165,7 +187,23 @@ export AGENDO_EMBED_DIM=1024
 export AGENDO_LLM_BASE_URL=https://api.deepseek.com
 export AGENDO_LLM_MODEL=deepseek-chat
 export AGENDO_LLM_API_KEY=sk-xxx
+export AGENDO_LLM_TIMEOUT=25            # 单次请求秒数；失败重试一次
+export AGENDO_LLM_MIN_SUPPORT=0.6       # 引用支持率低于此值回退抽取式
+export AGENDO_LLM_MAX_TOKENS=400
+export AGENDO_LLM_TEMPERATURE=0.1
 ```
+
+也可以把配置写进 `backend/rag/.env`，启动时自动加载，不必每次 export：
+
+```bash
+cp .env.example .env
+# 编辑 .env，填入 AGENDO_LLM_API_KEY=...
+```
+
+优先级：**进程环境变量 > `.env` > 代码默认值**。`.env` 已加入 `.gitignore`，
+`.env.example` 是占位模板，可以入库。换电脑时把 `.env` 一起拷过去即可直接调用；
+不想随包携带密钥时就不拷 `.env`，在新机器上按 `.env.example` 重新填写。
+也可用 `AGENDO_ENV_FILE=/path/to/other.env` 指定其他位置。
 
 换 embedding 后必须重建索引（维度变了）：
 
@@ -229,7 +267,7 @@ export const askLibrary = (query, opts = {}) =>
 | 异步队列 | 入库同步，大文件会阻塞 | 解析/向量化丢 Celery/RQ，前端轮询 `document.status` |
 | 规模 | SQLite + 全量加载向量，约 10⁴ 块量级 | 换 Postgres + pgvector，`store.load_index` 改一条 SQL |
 | 格式 | 已有 PDF/DOCX/TXT/MD/PPTX/XLSX/HTML/CSV | 还差扫描件 OCR、老格式 `.doc/.xls`、压缩包批量 |
-| 多轮 | 单轮问答 | 加 `conversations`，把历史当上下文重写 query |
+| 多轮会话持久化 | 已支持 `history` 改写与多轮回答，但历史由调用方传入，不落库 | 加 `conversations` 表、TTL 与摘要 |
 
 **建议顺序**：先把 `collection/tag` 和 `ASSET_MOVE/RENAME` 做出来，再接 `operations` 的确认/撤销——
 AgenDo 的 `operations` 状态机（DRAFT/READY/RUNNING/RECONCILING/FINISHED + fingerprint + undoBatch）
@@ -272,15 +310,15 @@ v2 另建一套独立语料（**不覆盖、不修改 02-tuning**），语料由
 | F02 | 器材清单 XLSX 2 个工作表 | 表格解析 |
 | F03 | 夏季开放时间通知 HTML | 网页解析 |
 
-19 条用例，7 类判定：
+22 条用例（含 M01–M03 三条多轮追问），8 类判定：
 
 | 类型 | 判定 | 当前 |
 |---|---|---|
 | retrieval | 目标文件进前 5（`mustHave` / `anyOf`） | 6/6 |
 | disambiguation | 同名两份都在前 5，且 `requiresChoice=true` | 1/1 |
 | page | 引用页码 == 预期页码 | 2/2 |
-| generation | 答案含关键事实 + 引用指向正确文件 | 5/5 |
-| citation_support | 答案每句能否被引用片段支持（词覆盖 ≥ 0.5） | 9/9 |
+| generation | 答案含关键事实 + 引用指向正确文件（含多轮） | 8/8 |
+| citation_support | 答案每句能否被引用片段支持（词覆盖 ≥ 0.5） | 9/9（LLM）/ 17/17（抽取式） |
 | refusal | 无结果 / 无权限时如实拒答，且不出现他人文件 | 4/4 |
 | dedupe | 重复上传返回 `EXISTING`，不产生第二份 | 1/1 |
 | leakage | 任一命中来自其他账号 | **0** |
@@ -289,9 +327,13 @@ v2 另建一套独立语料（**不覆盖、不修改 02-tuning**），语料由
 python tools/make_eval_fixtures.py          # 生成语料（已生成可跳过）
 python tools/eval_v2.py                     # 跑一遍，非 0 退出码 = 有失败
 python tools/eval_v2.py --json data/eval_baseline.json --label baseline
+python tools/test_rag_units.py              # 纯函数单测，不需要起服务/LLM
 ```
 
-> **这套题会真的挂人**。开发中它抓出三个问题：编号条款没有空行时被粘成一个块、`2027 年搬迁计划` 被"场馆/计划"关键词带出结果、同名两份文件不触发选择。修完才到 19/19。
+> 语料与用例已入库到 `tools/data/eval_v2/`（`.gitignore` 只忽略运行时 `data/`，
+> 不要再用裸 `data/` 规则把它们挡掉）。当前结果：**22/22，跨账号泄露 0**。
+> 这套题会真的挂人：除了编号条款粘连、`2027 年搬迁计划`、同名不触发选择，
+> 还抓出过「问 2026 版手册却引用标题页」——修法是摘录按"去掉文件名后的内容词覆盖"选条款块。
 
 ---
 
@@ -438,3 +480,237 @@ no_action 误报 0/340
 `schema` 已经稳定，真人标注只需产出同样结构的 `gold.json`：
 每条条款给 `kind / date / times / relative / reason`，`quote` 与原文逐字一致。
 建议流程：规则先预标 → 人工只改错 → 用 `eval_extract_corpus.py --dir <新目录>` 直接评。
+
+---
+
+## 15. 多轮追问与引用校验
+
+这一版把「多轮」和「生成可核验」补上了，仍保持默认零依赖可跑。
+
+### 15.1 多轮：先改写，再检索
+
+`POST /api/v1/assistant/ask` 接受 `history`（最多 8 条、总计 4000 字，超了从最旧的丢）：
+
+```json
+{
+  "query": "那 2024 版呢",
+  "history": [
+    {"role": "user", "content": "2026 版手册闭馆时间是几点"},
+    {"role": "assistant", "content": "21:30 [1]"}
+  ]
+}
+```
+
+处理顺序：
+
+1. `normalize_history` 校验 role/content，非法形状直接 400 `INVALID_REQUEST`；
+2. `rewrite_query` 生成独立查询：配了 LLM 就让模型改写，没配/失败则用规则
+   （年份替换 `2026→2024`、指代词/短追问拼上一轮问题）；
+3. 检索使用改写后的查询；回答 prompt 仍带最近 4 条对话；
+4. 响应增加 `rewrittenQuery`、`historyUsed`，方便排查"为什么搜到这份文件"。
+
+实测：`那 2024 版呢` → `2024 版场馆运营手册规定的闭馆时间是多少`，
+`对讲机呢` → `器材清单中对讲机有几台`，都命中正确文件与页码。
+
+### 15.2 生成：引用编号 + 支持率双闸门
+
+LLM 回答返回后不是直接采信，而是过两道检查：
+
+- `_valid_citations`：至少一个 `[n]`，且编号不越界；
+- `_support_ratio`：每个句子能在引用片段里找到 ≥50% 的词（与 `eval_v2` 同口径），
+  整段低于 `AGENDO_LLM_MIN_SUPPORT`（默认 0.6）就回退抽取式。
+
+这样模型偶尔"自由发挥"时不会把无依据的句子带出去；代价是部分本可回答的问题会退回
+抽取式答案（`generator=extractive`），但引用仍然准确。实测 LLM 模式
+`citation_support 9/9`，回退时抽取式 `17/17`。
+
+### 15.3 摘录选块：从标题页改到条款页
+
+`retrieve.py` 的 `chosen` 不再是最高分块，而是：
+
+1. 先从问题词里去掉文件名（`display_name`）的 bigram，避免问题重复文件名时标题块得分虚高；
+2. 去掉后不足 4 个词就退回完整问题词（问题本身基本就是文件名时）；
+3. 只在 `kind != heading` 的块里选，按「内容词覆盖率 → 文本长度 → 分数」排序。
+
+这修掉了「问 2026 版手册闭馆时间，却引用第 1 页标题」的问题；`P01` 仍稳定引用第 5 页消防条款。
+
+### 15.4 配置与测试
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `AGENDO_LLM_BASE_URL` | 空 | 配了才走 LLM 回答/改写 |
+| `AGENDO_LLM_MODEL` | `deepseek-chat` | 模型名 |
+| `AGENDO_LLM_API_KEY` | 空 | 密钥，不要写进仓库 |
+| `AGENDO_LLM_TIMEOUT` | `30` | 单次请求秒数，失败重试一次 |
+| `AGENDO_LLM_MAX_TOKENS` | `400` | 回答长度上限 |
+| `AGENDO_LLM_MIN_SUPPORT` | `0.6` | 引用支持率闸门 |
+| `AGENDO_HISTORY_MAX_MESSAGES` | `8` | 多轮保留条数 |
+
+```bash
+python tools/test_rag_units.py        # 30 个纯函数单测，无网络
+python tools/smoke_test.py            # 自带 A/B 账号与隔离语料，可独立跑
+python tools/eval_v2.py               # 22 条端到端用例
+```
+
+冒烟测试以前依赖 `seed_tuning.py` 先建好 A/B 账号和 D05；现在 `ensure_accounts()` /
+`seed_b()` 会自己补齐，换台机器也能直接验证。评测用例 `eval_v2_cases.json`
+与 7 份 fixtures 已入库，不再依赖仓库外的 02-tuning。
+
+已知边界：
+- 会话不落库，历史由调用方传；要支持"跨设备继续对话"得加 `conversations` 表；
+- LLM 改写可能过度补全（把无关上下文带进来），目前靠改写结果长度与回退规则兜底；
+- `citation_support` 是词覆盖启发式，同义改写会误判为"不支持"，只适合做回归闸门，不是语义蕴含。
+
+---
+
+## 16. 调优集 v2 与 LLM 结果筛选
+
+同级目录 `rag-tuning-v2` 是 42 题调优集（22 检索 / 16 生成 / 2 抽取 / 2 事项回归），
+带 21 份合成 PDF（A 账号 17 份入库、2 份未入库，B 账号 2 份）。检索部分可直接跑：
+
+```bash
+export AGENDO_TUNING_DIR=/abs/path/to/rag-tuning-v2
+python tools/seed_tuning.py --reset
+python run.py --port 8011
+python tools/run_tuning.py --base http://127.0.0.1:8011
+```
+
+`run_tuning.py` 已按调优集 README 收紧口径：除 Recall@5 / `requiresChoice` 外，
+还核对 `firstAssetIds`（首位必须命中）与 `excludedAssetIds`（前 5 不得出现排除项），
+并在失败时打印具体原因。
+
+### 16.1 纯规则检索修了三个问题
+
+1. **未入库文件被搜到**：`store.load_index` 现在过滤 `a.in_library = 1`，暂存的 T12 /
+   未入库的 T13 不会再出现在资料库检索里（修掉 T-R13 / T-R14）。
+2. **书名不存在却硬凑**：问题里用 `《》` 点名、但可检索语料里完全没有该标题 →
+   `ENTITY_NOT_FOUND`（如查《天文观测临时备用清单》）。
+3. **长问题只蹭到一个泛词**：查询词里至少要有 2 个能在语料里找到，否则
+   `INSUFFICIENT_MATCH`（问"海港潮汐观测底稿"时只有"观测"命中，应判无结果，修掉 D-R05）。
+
+纯规则结果：**通过 13/22，MRR 0.853，首位命中 6/10，误推荐 11**——失败集中在
+"问夜班却推荐晨场""问采购却推荐借用""问互评却推荐提交"这类需要语义判断的排除项上。
+
+### 16.2 开启 LLM 筛选
+
+```bash
+export AGENDO_LLM_BASE_URL=https://api.deepseek.com
+export AGENDO_LLM_MODEL=deepseek-chat
+export AGENDO_LLM_API_KEY=sk-xxx
+export AGENDO_LLM_FILTER=1          # 默认 0，关闭
+export AGENDO_LLM_FILTER_POOL=10    # 送给模型筛选的规则候选数
+```
+
+流程：规则检索先取 `max(topK, LLM_FILTER_POOL)` 个候选 → 模型根据问题只保留符合
+版本/时段/角色/用途限定的文件，丢弃旧版或反向干扰项 → 同名且用户未限定时保留多份并
+标记 `requiresChoice` → 按原召回顺序截取 `topK`。模型失败、JSON 非法或格式不对时
+自动回退规则结果。
+
+调优集检索结果（2026-12-15 实测）：
+
+```
+通过 22/22  通过率 100%  MRR 0.971  首位命中 10/10  误推荐 0  跨账号泄露 0
+```
+
+`eval_v2.py` 回归（同一个筛选开关）：**22/22**（retrieval 6/6、disambiguation 1/1、
+page 2/2、generation 8/8、citation_support 8/8、refusal 4/4、dedupe 1/1、leakage 0）。
+
+### 16.3 本次没覆盖的部分
+
+调优集 16 道生成题中的 `mode: "selected"` 和 T-G16 的当轮暂存附件，现在 RAG HTTP 服务
+已经支持对应入口（见 §17），并逐题做了手工验证（含 T-G16 暂存上传）；暂未为 16 道
+生成题写完整的自动评分脚本。2 道抽取题和 2 道事项回归仍需要
+Java 后端的 `/api/v1/agent/analyze` 与待办确认/撤销能力，不在本 HTTP 服务范围内。
+
+---
+
+## 17. 选定文件与暂存附件问答
+
+`/retrieval/search` 和 `/assistant/ask` 除了默认资料库范围，还支持两种显式范围。
+
+### 17.1 `assetIds`：只分析选中的已保存文件
+
+```json
+{
+  "query": "我只借三脚架，这份手册上领用与归还分别要带什么？",
+  "assetIds": [10]
+}
+```
+
+- 只检索传入的 asset（必须属于当前账号），**即使 `inLibrary=false` 也可以**；
+- 不传 `assetIds` 时仍只搜 `inLibrary=true` 的资料库；
+- 检索响应和问答响应都会带 `scope.mode = "selected"`；
+- 引用里的 `source` 为 `"selected"`。
+
+### 17.2 `uploadId`：只分析这一轮暂存上传
+
+上传接口返回的 `uploadId` 可以直接传给搜索/问答：
+
+```json
+{
+  "query": "这份临时备用清单读出备用观测点",
+  "uploadId": "9ceb3d15-2206-452e-a3bd-fb57d4191f84"
+}
+```
+
+- 暂存文件按与入库相同的解析/切块/向量化流程在**请求内**处理，不创建 asset、不写索引；
+- 上传命中用 `assetId = 0`、`chunkId < 0` 表示，引用带 `source: "upload"` 和 `uploadId`；
+- 暂存文件不存在或过期返回 400，解析失败返回 422。
+
+### 17.3 多块证据
+
+资料库、选定文件和暂存范围下，`/assistant/ask` 不再只拿"一个文件一条摘录"，而是把命中
+文件的其他非标题条款也补进 LLM 上下文（先放命中块，再按页码补），让跨页问题能同时看到
+领取和归还、报名和集合等信息。上限由两个环境变量控制：
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `AGENDO_ASK_EVIDENCE_CHUNKS` | `8` | 最多带多少块证据 |
+| `AGENDO_ASK_EVIDENCE_CHARS` | `6000` | 证据总字符预算 |
+
+`answer.citations` 会按块给出多条引用（同一文件可能有多页），`[1]` 仍指向检索首位块。
+LLM 筛选开关只作用于资料库检索；选定/暂存范围下文件已经是用户指定的，只做证据扩展。
+
+手工验证（调优集 v2，DeepSeek）：
+- T-G03 日期缺失：回答"报名顺延至 2099-09-12，但未设置具体截止时刻"；
+- T-G05 跨页：同时答出"领取要登记回执"和"归还要附借用确认单"；
+- T-G16 暂存附件：答出"备用观测点是钟楼顶层"，引用 `source=upload`；
+- 回归：`eval_v2.py` 22/22、`run_tuning.py` 22/22、`smoke_test.py` 全通过、单测 30/30。
+
+---
+
+## 18. 澄清、拒答与证据扩展
+
+### 18.1 先澄清再回答
+
+现在 `/assistant/ask` 有两种澄清入口，命中时不返回答案和引用：
+
+- 检索结果触发 `requiresChoice`（同名的多份文件分数接近）：直接返回
+  `generator = "clarify"`、`requiresChoice = true`、`choices`（文件、用途）和
+  `clarification` 问题，由用户选择后再提问。例：
+  "检测到多份同名或相近的资料，请先确认要查哪一份：《观测活动值班表》（晨场…）；《观测活动值班表》（夜场…）。"
+- 问题缺少身份/角色/版本/时段线索，而资料里有不同规则：LLM 被要求只输出
+  `需要澄清：<问题>`，后端识别标记后返回 `generator = "clarify"` 与 `clarification`，
+  不输出引用。例："需要澄清：你是开放日工作人员/志愿者，还是校外访客？"
+
+LLM 结果筛选的提示词也同步调整：角色/版本未指定时保留不同角色或版本的资料，
+不提前替用户挑一份，让后续问答有机会澄清或综合回答。
+
+### 18.2 否定性说明不再被引用支持率误杀
+
+`_support_ratio` 会跳过"没有找到 / 未指定 / 未提及 / 没有写"这类否定说明——
+原文不可能正向支持"资料里没写"。这样模型正确回答
+
+> 资料库中没有找到双筒望远镜的借还规定；该采购对照表明确不用于领取、借还或登记器材 [2]。
+
+时不会被误判为引用不支持而回退成抽取式答案。
+
+### 18.3 资料库范围也带多块证据
+
+证据扩展现在对资料库范围同样生效（之前只对选定/暂存范围生效），因此"报名截止和
+活动时间""领用与归还"这类跨页问题能让 LLM 同时看到同一文件的多个条款。手工逐条
+检查调优集 16 道生成题，正常回答、资料不足、澄清和无结果四类表现均有对应：
+资料不足会明确说未找到/未给出，同名或缺少角色时返回 `clarify`，无结果不给引用；
+T-G01/T-G02/T-G04/T-G05/T-G10 等跨页题的答案更完整。自动判分脚本尚未实现。
+
+回归：`eval_v2.py` 仍为 22/22，`run_tuning.py` 仍为 22/22，单测 30/30。

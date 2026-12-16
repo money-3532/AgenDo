@@ -4,7 +4,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from .localenv import load_env_file
+
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+# 本地 .env（可选）：进程环境变量优先，其次 .env，最后是下面的默认值
+load_env_file()
 DATA_DIR = Path(os.environ.get("AGENDO_DATA", BACKEND_DIR / "data"))
 BLOB_DIR = DATA_DIR / "blobs"
 DB_PATH = DATA_DIR / "agendo.db"
@@ -29,6 +33,23 @@ EMBED_API_KEY = os.environ.get("AGENDO_EMBED_API_KEY", "")
 LLM_BASE_URL = os.environ.get("AGENDO_LLM_BASE_URL", "").rstrip("/")
 LLM_MODEL = os.environ.get("AGENDO_LLM_MODEL", "deepseek-chat")
 LLM_API_KEY = os.environ.get("AGENDO_LLM_API_KEY", "")
+LLM_TIMEOUT = float(os.environ.get("AGENDO_LLM_TIMEOUT", "30"))
+LLM_MAX_TOKENS = int(os.environ.get("AGENDO_LLM_MAX_TOKENS", "400"))
+LLM_TEMPERATURE = float(os.environ.get("AGENDO_LLM_TEMPERATURE", "0.1"))
+# 生成答案的"引用支持率"低于该值时回退抽取式，避免带引用的空话
+LLM_MIN_SUPPORT = float(os.environ.get("AGENDO_LLM_MIN_SUPPORT", "0.6"))
+
+# 检索结果 LLM 筛选：默认关闭，开启后在规则检索之后剔除版本/时段/角色等干扰项
+LLM_FILTER = os.environ.get("AGENDO_LLM_FILTER", "0") not in ("0", "", "false", "False")
+LLM_FILTER_POOL = int(os.environ.get("AGENDO_LLM_FILTER_POOL", "10"))
+
+# 多轮对话：只保留最近若干条，避免 prompt 无限增长
+HISTORY_MAX_MESSAGES = int(os.environ.get("AGENDO_HISTORY_MAX_MESSAGES", "8"))
+HISTORY_MAX_CHARS = int(os.environ.get("AGENDO_HISTORY_MAX_CHARS", "4000"))
+
+# 选定/暂存文件问答时，答案最多带多少个原文块、多少字符作为证据
+ASK_EVIDENCE_CHUNKS = int(os.environ.get("AGENDO_ASK_EVIDENCE_CHUNKS", "8"))
+ASK_EVIDENCE_CHARS = int(os.environ.get("AGENDO_ASK_EVIDENCE_CHARS", "6000"))
 
 # 混合检索权重（可用请求体覆盖，便于扫参）
 # lex 词法 / vec 向量 / meta 元数据 / cov 查询词在块内的覆盖率
