@@ -20,7 +20,8 @@ const position = ref({ top: 0, left: 0 })
 const cursor = ref({ year: 0, month: 0 })
 
 const display = computed(() => (props.modelValue ? props.modelValue.replaceAll('-', '/') : props.placeholder))
-const cells = computed(() => buildMonthCells({ ...cursor.value, rows: 6 }))
+// cursor.month 为 0-indexed（与 getMonth()/shiftMonth 自洽），buildMonthCells 约定 1-indexed，调用时 +1
+const cells = computed(() => buildMonthCells({ year: cursor.value.year, month: cursor.value.month + 1, rows: 6 }))
 const monthLabel = computed(() => `${cursor.value.year}年${cursor.value.month + 1}月`)
 
 function syncCursor() {
