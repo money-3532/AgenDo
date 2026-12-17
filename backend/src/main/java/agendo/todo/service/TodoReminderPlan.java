@@ -90,7 +90,7 @@ final class TodoReminderPlan {
         }
 
         private static Failure invalidReminder() {
-            return new Failure(400, "INVALID_REQUEST", "待办提醒设置无效");
+            return new Failure(400, "INVALID_REQUEST", "未识别待办提醒方式，请选择开启、关闭或暂停。暂停时需提供含时区的恢复时间，例如2026-12-27T09:00:00+08:00。");
         }
     }
 }

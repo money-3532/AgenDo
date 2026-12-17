@@ -106,7 +106,8 @@ public class OperationUndoService {
     @Transactional
     public Map<String, Object> preview(SessionActor actor, UUID id, JsonNode body) {
         lockAccount(actor);
-        var plan = recovery.locked(actor, id, body);
+        var selection = readSelection(body, "revision");
+        var plan = recovery.locked(actor, id, json.createObjectNode().set("revision", body.path("revision")));
         requireEligible(actor, id, plan.phase());
         if (results(id, plan.version()).stream().flatMap(batch -> batch.steps().stream())
                 .anyMatch(step -> "PENDING".equals(step.status()))) {
@@ -114,8 +115,8 @@ public class OperationUndoService {
         }
         var current = batch(id);
         if (current.number() == 4_294_967_295L) throw conflict();
-        var proposals = proposals(actor, id, plan.version());
-        byte[] fingerprint = digest(json.writeValueAsString(proposals.steps()));
+        var proposals = proposals(actor, id, plan.version(), selection);
+        byte[] fingerprint = undoFingerprint(proposals, selection);
         var revision = plan.revision().toJdbc().add(BigDecimal.ONE).toPlainString();
         long next = current.number() + 1;
         jdbc.update("""
@@ -129,15 +130,16 @@ public class OperationUndoService {
     }
 
     public Map<String, Object> confirm(SessionActor actor, UUID id, JsonNode body) {
+        var selection = readSelection(body, "revision", "undoBatchId", "fingerprint");
         var revision = OperationPlanService.readRevision(body);
         var number = body.path("undoBatchId");
         var supplied = body.path("fingerprint");
-        if (!body.isObject() || body.size() != 3 || !number.isString() || !number.asString().matches("[1-9][0-9]{0,9}")
+        if (!number.isString() || !number.asString().matches("[1-9][0-9]{0,9}")
                 || !supplied.isString() || !supplied.asString().matches("[0-9a-f]{64}")) {
             throw new Problem(400, "INVALID_REQUEST", "请检查撤销确认内容");
         }
         byte[] fingerprint = HexFormat.of().parseHex(supplied.asString());
-        var prepared = transactions.execute(status -> prepareConfirmation(actor, id, revision, number.asString(), fingerprint));
+        var prepared = transactions.execute(status -> prepareConfirmation(actor, id, revision, number.asString(), fingerprint, selection));
         Set<String> blocked = new HashSet<>();
         Set<Ref> blockedTargets = new HashSet<>();
         Map<Ref, String> revisionsAfterReversal = new HashMap<>();
@@ -175,7 +177,33 @@ public class OperationUndoService {
         return prepared.accepted();
     }
 
-    private Prepared prepareConfirmation(SessionActor actor, UUID id, PosId revision, String number, byte[] fingerprint) {
+    private byte[] undoFingerprint(Proposals proposals, Set<String> selection) {
+        return digest(json.writeValueAsString(selection.isEmpty() ? proposals.steps()
+                : List.of(selection.stream().sorted().toList(), proposals.steps())));
+    }
+
+    private static Set<String> readSelection(JsonNode body, String... required) {
+        var fields = new HashSet<>(List.of(required));
+        fields.add("stepIds");
+        if (!body.isObject() || !fields.containsAll(body.propertyNames())) {
+            throw new Problem(400, "INVALID_REQUEST", "请检查撤销范围");
+        }
+        var raw = body.path("stepIds");
+        if (raw.isMissingNode()) return Set.of();
+        if (!raw.isArray() || raw.isEmpty() || raw.size() > 50) {
+            throw new Problem(400, "INVALID_REQUEST", "请选择有效的撤销步骤");
+        }
+        var selection = new HashSet<String>();
+        for (var step : raw) {
+            if (!step.isString() || !selection.add(step.asString())) {
+                throw new Problem(400, "INVALID_REQUEST", "请选择有效且不重复的撤销步骤");
+            }
+        }
+        return selection;
+    }
+
+    private Prepared prepareConfirmation(SessionActor actor, UUID id, PosId revision, String number,
+                                         byte[] fingerprint, Set<String> selection) {
         lockAccount(actor);
         if (!Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM operation WHERE id=UUID_TO_BIN(?) AND user_id=?)",
                 Boolean.class, id.toString(), actor.userId().toJdbc()))) {
@@ -192,22 +220,16 @@ public class OperationUndoService {
         }
         var plan = recovery.locked(actor, id, json.createObjectNode().put("revision", revision.decimal()));
         requireEligible(actor, id, plan.phase());
-        var proposals = proposals(actor, id, plan.version());
-        if (proposals.steps().isEmpty() || !Arrays.equals(fingerprint, digest(json.writeValueAsString(proposals.steps())))) {
+        var proposals = proposals(actor, id, plan.version(), selection);
+        if (proposals.steps().isEmpty() || (!selection.isEmpty() && !proposals.conflicts().isEmpty())
+                || !Arrays.equals(fingerprint, undoFingerprint(proposals, selection))) {
             throw conflict();
         }
-        var planSnapshot = jdbc.queryForObject("""
-                SELECT snapshot FROM operation_plan WHERE operation_id=UUID_TO_BIN(?) AND version=?
-                """, String.class, id.toString(), plan.version());
-        Map<String, List<String>> dependencies = new HashMap<>();
-        for (var step : json.readTree(planSnapshot).path("steps")) {
-            var upstream = new ArrayList<String>();
-            for (var dependency : step.path("dependsOn")) upstream.add(dependency.asString());
-            dependencies.put(step.path("stepId").asString(), upstream);
-        }
+        var dependencies = dependencies(id, plan.version());
+        boolean canClose = proposals.coversAll() && proposals.conflicts().isEmpty();
         jdbc.update("""
                 UPDATE operation SET undo_confirmation_revision=?,undo_can_close=?,revision=revision+1 WHERE id=UUID_TO_BIN(?)
-                """, revision.toJdbc(), proposals.conflicts().isEmpty(), id.toString());
+                """, revision.toJdbc(), canClose, id.toString());
         int order = 0;
         for (var step : proposals.steps()) {
             jdbc.update("""
@@ -216,7 +238,7 @@ public class OperationUndoService {
                     """, id.toString(), plan.version(), current.number(), step.number(), ++order);
         }
         return new Prepared(current.number(), fingerprint, revision, plan.version(), proposals.steps(), dependencies,
-                proposals.conflicts().isEmpty(), accepted);
+                canClose, accepted);
     }
 
     private void recordUncommitted(UUID id, Prepared prepared, Instruction step, String state, String reason) {
@@ -279,7 +301,20 @@ public class OperationUndoService {
         }
     }
 
-    private Proposals proposals(SessionActor actor, UUID id, long version) {
+    private Map<String, List<String>> dependencies(UUID id, long version) {
+        var snapshot = jdbc.queryForObject("""
+                SELECT snapshot FROM operation_plan WHERE operation_id=UUID_TO_BIN(?) AND version=?
+                """, String.class, id.toString(), version);
+        Map<String, List<String>> dependencies = new HashMap<>();
+        for (var step : json.readTree(snapshot).path("steps")) {
+            var upstream = new ArrayList<String>();
+            for (var dependency : step.path("dependsOn")) upstream.add(dependency.asString());
+            dependencies.put(step.path("stepId").asString(), upstream);
+        }
+        return dependencies;
+    }
+
+    private Proposals proposals(SessionActor actor, UUID id, long version, Set<String> selection) {
         var rows = jdbc.query("""
                 SELECT f.step_no,f.result_data, p.snapshot,
                   (SELECT r.result_data FROM execution_receipt r WHERE r.operation_id=f.operation_id
@@ -298,6 +333,18 @@ public class OperationUndoService {
         Set<PosId> plannedUnlinks = new HashSet<>();
         Map<Ref, RevisionChain> chains = new HashMap<>();
         Set<Ref> seriesWithRetainedHistory = new HashSet<>();
+        var unselected = rows.stream()
+                .filter(row -> row.reversed() == null && !selection.contains(row.stepId())).toList();
+        var blocked = new HashSet<String>();
+        if (!selection.isEmpty()) {
+            var graph = dependencies(id, version);
+            for (var row : unselected) markBlocked(row.stepId(), blocked, graph);
+            for (String stepId : selection) {
+                if (rows.stream().noneMatch(row -> row.reversed() == null && row.stepId().equals(stepId))) {
+                    conflicts.add(Map.of("stepId", stepId, "reason", "步骤未成功提交或已撤销"));
+                }
+            }
+        }
         for (var row : rows) {
             if (row.reversed() != null) {
                 if (!row.reversed().path("retainedOccurrenceRanges").isEmpty()) {
@@ -306,7 +353,12 @@ public class OperationUndoService {
                 }
                 continue;
             }
-            String stepId = row.source().path("stepId").asString();
+            String stepId = row.stepId();
+            if (!selection.isEmpty() && !selection.contains(stepId)) continue;
+            if (blocked.contains(stepId)) {
+                conflicts.add(Map.of("stepId", stepId, "reason", "有未选中的已完成步骤依赖此步骤，请一并选择后再预览"));
+                continue;
+            }
             String target = row.output().path("id").asString(null);
             String revision = row.output().path("revision").asString(null);
             String route = row.source().path("action").asString();
@@ -373,7 +425,21 @@ public class OperationUndoService {
                 conflicts.add(Map.of("stepId", stepId, "reason", "事项已被编辑、删除或新增引用"));
             }
         }
-        return new Proposals(steps, conflicts);
+        if (!selection.isEmpty()) {
+            steps.removeIf(step -> {
+                var target = step.targetRef();
+                if (target == null) return false;
+                for (var row : rows) {
+                    if (row.number() == step.number()) break;
+                    if (row.reversed() == null && !selection.contains(row.stepId()) && sameTarget(row, target)) {
+                        conflicts.add(Map.of("stepId", step.stepId(), "reason", "同一事项还有未选中的后续变更，请先撤销后续步骤"));
+                        return true;
+                    }
+                }
+                return false;
+            });
+        }
+        return new Proposals(steps, conflicts, selection.isEmpty() || unselected.isEmpty());
     }
 
     private RevisionChain chain(SessionActor actor, Ref target, List<Candidate> rows, Set<PosId> plannedUnlinks,
@@ -577,7 +643,11 @@ public class OperationUndoService {
         }
     }
 
-    private record Candidate(int number, JsonNode output, JsonNode source, JsonNode reversed) {}
+    private record Candidate(int number, JsonNode output, JsonNode source, JsonNode reversed) {
+        String stepId() {
+            return source.path("stepId").asString();
+        }
+    }
     public record UndoBatchResult(String undoBatchId, List<UndoStepResult> steps) {}
     public record UndoStepResult(String stepId, String status, String evidence,
                                  @JsonInclude(JsonInclude.Include.NON_NULL) String reason) {}
@@ -612,7 +682,7 @@ public class OperationUndoService {
     }
     private record Restoration(String itemId, String revision) {}
     private record Relationship(boolean restore, Relation relation) {}
-    private record Proposals(List<Instruction> steps, List<Map<String, String>> conflicts) {}
+    private record Proposals(List<Instruction> steps, List<Map<String, String>> conflicts, boolean coversAll) {}
     private record Batch(long number, byte[] fingerprint, BigDecimal confirmedRevision) {}
     private record Prepared(long batch, byte[] fingerprint, PosId confirmationRevision, long version,
                             List<Instruction> steps, Map<String, List<String>> dependencies, boolean canClose,

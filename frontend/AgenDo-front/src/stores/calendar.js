@@ -19,6 +19,7 @@ import {
   addDays,
   WEEKDAY_LABELS,
   TODAY_KEY,
+  getBusinessClock,
 } from '@/utils/date'
 import { relatedEntries } from '@/utils/entries'
 
@@ -220,6 +221,11 @@ export const useCalendarStore = defineStore('calendar', {
       this.summary = await getSidebarSummary()
     },
 
+    /** 数据变更（增删改）后统一刷新：日历条目 + 侧栏简报 summary，避免简报停留在旧值 */
+    async refreshAfterMutation() {
+      await Promise.all([this.load(), this.loadSummary()])
+    },
+
     /** 单独读取今天的条目，避免复用其他月份或筛选后的日历缓存 */
     async loadToday() {
       this.todayError = null
@@ -281,10 +287,25 @@ export const useCalendarStore = defineStore('calendar', {
     },
 
     /** 打开新建草稿（日程 / 待办 / 笔记） */
-    openDraft({ type = 'event', dateKey = TODAY_KEY, hour = 9 } = {}) {
+    openDraft({ type = 'event', dateKey = TODAY_KEY, hour } = {}) {
       this.hoverPreview.visible = false
-      const startHour = String(Math.min(23, Math.max(0, hour))).padStart(2, '0')
-      const endHour = String(Math.min(23, Math.max(0, hour) + 1)).padStart(2, '0')
+      // 未指定小时时（侧边栏/工具栏/月格新建），开始时间取当前实时时分；
+      // 显式传入 hour 时（从日历时间格子点击）保持整点对齐
+      let startH, startM, endH, endM
+      if (hour === undefined) {
+        const { hour: nowH, minute: nowM } = getBusinessClock(new Date())
+        startH = String(nowH).padStart(2, '0')
+        startM = String(nowM).padStart(2, '0')
+        // 结束 = 开始 + 1 小时，跨天则收敛到当天 23:59
+        const endTotal = Math.min(nowH * 60 + nowM + 60, 23 * 60 + 59)
+        endH = String(Math.floor(endTotal / 60)).padStart(2, '0')
+        endM = String(endTotal % 60).padStart(2, '0')
+      } else {
+        startH = String(Math.min(23, Math.max(0, hour))).padStart(2, '0')
+        startM = '00'
+        endH = String(Math.min(23, Math.max(0, hour) + 1)).padStart(2, '0')
+        endM = '00'
+      }
       this.drawerEntry = {
         id: 'draft',
         user_id: 'user-1',
@@ -298,8 +319,8 @@ export const useCalendarStore = defineStore('calendar', {
           type === 'todo'
             ? { due_at: `${dateKey}T18:00:00+08:00`, completed_at: null }
             : {
-                start_at: `${dateKey}T${startHour}:00:00+08:00`,
-                end_at: `${dateKey}T${endHour}:00:00+08:00`,
+                start_at: `${dateKey}T${startH}:${startM}:00+08:00`,
+                end_at: `${dateKey}T${endH}:${endM}:00+08:00`,
                 is_all_day: false,
                 recurrence_rule: null,
                 reminder_minutes: 15,
@@ -352,14 +373,14 @@ export const useCalendarStore = defineStore('calendar', {
         await updateEntry(entry.id, { completion_status: 'completed', revision: entry.revision })
       }
       if (this.drawerEntry === entry) this.closeEntry()
-      await this.load()
+      await this.refreshAfterMutation()
     },
 
     async removeEntry(id, scope, revision) {
       const entry = this.drawerEntry
       await deleteEntry(id, revision ?? (entry?.id === id ? entry.revision : undefined), scope)
       if (this.drawerEntry === entry && entry?.id === id) this.closeEntry()
-      await this.load()
+      await this.refreshAfterMutation()
     },
 
     closeEntry() {

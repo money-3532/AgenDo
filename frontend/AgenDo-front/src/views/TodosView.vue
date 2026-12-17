@@ -171,8 +171,8 @@ const todayEvents = computed(() =>
     .slice(0, 4),
 )
 
-/** 导入到日历后同时刷新今日快照 */
-const refreshCalendar = () => Promise.all([cal.load(), cal.loadToday()])
+/** 导入到日历后同时刷新今日快照与侧栏简报 */
+const refreshCalendar = () => Promise.all([cal.load(), cal.loadToday(), cal.loadSummary()])
 
 /** 待办安排到日历：打开日期选择弹窗 */
 const openImport = (entry) => {

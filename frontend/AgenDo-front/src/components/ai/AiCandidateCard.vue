@@ -8,10 +8,13 @@ import { useAiStore } from '@/stores/ai'
 const props = defineProps({
   index: { type: Number, required: true },
   disabled: { type: Boolean, default: false },
+  // 历史快照：传入候选数据后只读展示，不再读写 store
+  candidate: { type: Object, default: null },
+  readonly: { type: Boolean, default: false },
 })
 
 const ai = useAiStore()
-const candidate = computed(() => ai.candidates[props.index])
+const candidate = computed(() => props.candidate || ai.candidates[props.index])
 
 const enums = {
   priority: [['NORMAL', '常规'], ['IMPORTANT', '重要'], ['URGENT', '紧急'], ['DEFERABLE', '可延后']],
@@ -40,6 +43,7 @@ const sourceLabel = computed(() => {
 })
 
 const setSelected = (value) => {
+  if (props.readonly) return
   ai.candidates[props.index].selected = value
 }
 </script>
@@ -51,7 +55,7 @@ const setSelected = (value) => {
         <input
           type="checkbox"
           :checked="candidate.selected"
-          :disabled="disabled"
+          :disabled="disabled || readonly"
           @change="setSelected($event.target.checked)"
         />
         <span class="candidate__index">{{ index + 1 }}</span>
@@ -68,24 +72,24 @@ const setSelected = (value) => {
           v-if="field.kind === 'boolean'"
           v-model="field.value"
           type="checkbox"
-          :disabled="disabled"
+          :disabled="disabled || readonly"
         />
         <SelectField
           v-else-if="optionsFor(field)"
           v-model="field.value"
           :options="selectOptionsFor(field)"
-          :disabled="disabled"
+          :disabled="disabled || readonly"
           block
         />
         <textarea
           v-else-if="field.kind === 'json' || isLong(field)"
           v-model="field.value"
           rows="3"
-          :disabled="disabled"
+          :disabled="disabled || readonly"
         ></textarea>
-        <DateField v-else-if="isDate(field)" v-model="field.value" :disabled="disabled" block />
-        <TimeField v-else-if="isTime(field)" v-model="field.value" :disabled="disabled" block />
-        <input v-else v-model="field.value" type="text" :disabled="disabled" />
+        <DateField v-else-if="isDate(field)" v-model="field.value" :disabled="disabled || readonly" block />
+        <TimeField v-else-if="isTime(field)" v-model="field.value" :disabled="disabled || readonly" block />
+        <input v-else v-model="field.value" type="text" :disabled="disabled || readonly" />
       </label>
     </div>
   </article>

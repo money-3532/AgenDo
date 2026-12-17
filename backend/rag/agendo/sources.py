@@ -25,6 +25,7 @@ def rows_from_upload(upload: dict[str, Any], *, display_name: str | None = None)
                 "id": -index,
                 "asset_id": 0,
                 "display_name": display_name or upload.get("file_name") or "上传文件",
+                "file_name": upload.get("file_name") or "",
                 "purpose": "",
                 "keywords": [],
                 "vec": vector.astype("float32").tobytes(),

@@ -14,17 +14,20 @@ from unittest import mock
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
-from agendo import answer, embed, llm_filter, localenv, retrieve, sources  # noqa: E402
+from agendo import answer, config, embed, llm_filter, localenv, retrieve, sources  # noqa: E402
+import java_search  # noqa: E402
 
 
 def row(chunk_id: int, text: str, *, page: int, kind: str, asset_id: int = 1,
-        display_name: str = "场馆运营手册", purpose: str = "2026 版场馆运营规范") -> dict:
+        display_name: str = "场馆运营手册", purpose: str = "2026 版场馆运营规范",
+        file_name: str = "", keywords: list[str] | None = None) -> dict:
     return {
         "id": chunk_id,
         "asset_id": asset_id,
         "display_name": display_name,
+        "file_name": file_name,
         "purpose": purpose,
-        "keywords": ["场馆运营", "开放时间"],
+        "keywords": ["场馆运营", "开放时间"] if keywords is None else keywords,
         "heading_path": None,
         "kind": kind,
         "page_from": page,
@@ -99,6 +102,28 @@ class EvidenceExpansionTest(unittest.TestCase):
             expanded = answer._expand_scope_hits("account", [hit], asset_ids=[7], upload_id=None)
         self.assertEqual([item["chunkId"] for item in expanded], [2, 1])
         self.assertEqual([item["page"] for item in expanded], [2, 1])
+
+    def test_every_hit_keeps_its_matched_chunk_before_extras(self):
+        rows = [
+            row(i, f"旧版第 {i} 条。", page=i, kind="clause", asset_id=7,
+                display_name="报销制度", purpose="旧版", file_name="2024年报销制度.pdf")
+            for i in range(1, 9)
+        ]
+        rows.append(
+            row(9, "新版第 1 条。", page=1, kind="clause", asset_id=8,
+                display_name="报销制度", purpose="新版", file_name="2026年报销制度.pdf")
+        )
+        hits = [
+            {"assetId": 7, "displayName": "报销制度", "purpose": "旧版", "fileName": "2024年报销制度.pdf",
+             "page": 3, "chunkId": 3, "excerpt": "旧版第 3 条。", "score": 0.6},
+            {"assetId": 8, "displayName": "报销制度", "purpose": "新版", "fileName": "2026年报销制度.pdf",
+             "page": 1, "chunkId": 9, "excerpt": "新版第 1 条。", "score": 0.59},
+        ]
+        with mock.patch.object(answer, "scope_rows", return_value=rows):
+            expanded = answer._expand_scope_hits("account", hits, asset_ids=None, upload_id=None)
+        self.assertEqual([item["assetId"] for item in expanded[:2]], [7, 8])
+        self.assertEqual([item["chunkId"] for item in expanded[:2]], [3, 9])
+        self.assertEqual(len(expanded), 8)
 
 
 class LocalEnvTest(unittest.TestCase):
@@ -234,6 +259,56 @@ class ClarificationTest(unittest.TestCase):
         self.assertEqual(result["clarification"], "你是校外访客、志愿者还是工作人员？")
         self.assertEqual(result["citations"], [])
 
+    def test_clarification_lists_file_names(self):
+        hits = [
+            {"assetId": 1, "displayName": "报销制度", "purpose": "旧版", "fileName": "2024年报销制度.pdf",
+             "page": 1, "chunkId": 1, "excerpt": "旧版规定", "score": 0.6},
+            {"assetId": 2, "displayName": "报销制度", "purpose": "新版", "fileName": "2026年报销制度.pdf",
+             "page": 1, "chunkId": 2, "excerpt": "新版规定", "score": 0.59},
+        ]
+        with mock.patch.object(answer, "search", return_value={"hits": hits, "requiresChoice": True}), \
+             mock.patch.object(answer, "scope_rows", return_value=[]):
+            result = answer.ask("account", "报销制度怎么规定")
+        self.assertEqual(result["generator"], "clarify")
+        self.assertIn("2024年报销制度.pdf", result["answer"])
+        self.assertIn("2026年报销制度.pdf", result["answer"])
+        self.assertEqual(result["choices"][0]["fileName"], "2024年报销制度.pdf")
+
+    def test_comparison_without_llm_uses_both_versions_in_extractive_fallback(self):
+        hits = [
+            {"assetId": 1, "displayName": "报销制度", "purpose": "旧版", "fileName": "2024年报销制度.pdf",
+             "page": 1, "chunkId": 1, "excerpt": "员工须在费用发生后 30 日内提交报销材料。", "score": 0.6},
+            {"assetId": 2, "displayName": "报销制度", "purpose": "新版", "fileName": "2026年报销制度.pdf",
+             "page": 1, "chunkId": 2, "excerpt": "员工须在费用发生后 15 日内提交报销材料。", "score": 0.59},
+        ]
+        with mock.patch.object(answer, "search", return_value={"hits": hits, "requiresChoice": True}), \
+             mock.patch.object(answer, "scope_rows", return_value=[]), \
+             mock.patch.object(answer.config, "LLM_BASE_URL", ""):
+            result = answer.ask("account", "对比新旧报销制度的区别")
+        self.assertEqual(result["generator"], "extractive")
+        self.assertIn("30", result["answer"])
+        self.assertIn("15", result["answer"])
+        self.assertIn("2024年报销制度.pdf", result["answer"])
+        self.assertIn("2026年报销制度.pdf", result["answer"])
+
+    def test_comparison_request_is_answered_instead_of_asking_for_a_choice(self):
+        hits = [
+            {"assetId": 1, "displayName": "报销制度", "purpose": "旧版", "fileName": "2024年报销制度.pdf",
+             "page": 1, "chunkId": 1, "excerpt": "旧版：员工须在费用发生后 30 日内提交发票。", "score": 0.6},
+            {"assetId": 2, "displayName": "报销制度", "purpose": "新版", "fileName": "2026年报销制度.pdf",
+             "page": 1, "chunkId": 2, "excerpt": "新版：员工须在费用发生后 15 日内提交发票。", "score": 0.59},
+        ]
+        with mock.patch.object(answer, "search", return_value={"hits": hits, "requiresChoice": True}), \
+             mock.patch.object(answer, "scope_rows", return_value=[]), \
+             mock.patch.object(answer.config, "LLM_BASE_URL", "http://llm.invalid"), \
+             mock.patch.object(answer, "_llm_answer",
+                               return_value="旧版须在费用发生后 30 日内提交发票 [1]，新版为 15 日 [2]。"):
+            result = answer.ask("account", "对比新旧报销制度的区别")
+        self.assertEqual(result["generator"], "llm")
+        self.assertIn("30", result["answer"])
+        self.assertIn("15", result["answer"])
+        self.assertNotIn("请先确认", result["answer"])
+
 
 class ExcerptSelectionTest(unittest.TestCase):
     def test_citation_points_to_clause_not_title(self):
@@ -301,6 +376,131 @@ class LlmFilterTest(unittest.TestCase):
         with mock.patch.object(llm_filter.llm, "chat", return_value="not json"):
             with self.assertRaises(ValueError):
                 llm_filter.filter_hits("值班表", self._result(), top_k=5)
+
+
+class FileNameRetrievalTest(unittest.TestCase):
+    def test_exact_original_filename_with_year_only_in_file_name(self):
+        rows = [
+            row(
+                1, "发票抬头必须填写公司全称。", page=1, kind="clause",
+                display_name="报销制度", purpose="公司报销规定",
+                file_name="2026年报销制度.pdf", keywords=["报销"],
+            )
+        ]
+        result = retrieve.search_rows(rows, "帮我找2026年报销制度.pdf")
+        self.assertTrue(result["hits"])
+        self.assertEqual(result["hits"][0]["assetId"], 1)
+        self.assertEqual(result["hits"][0]["fileName"], "2026年报销制度.pdf")
+
+    def test_title_in_brackets_matches_file_name(self):
+        rows = [
+            row(
+                1, "发票抬头必须填写公司全称。", page=1, kind="clause",
+                display_name="报销制度", purpose="公司报销规定",
+                file_name="2026年报销制度.pdf", keywords=["报销"],
+            )
+        ]
+        result = retrieve.search_rows(rows, "查《2026年报销制度》")
+        self.assertTrue(result["hits"])
+        self.assertEqual(result["hits"][0]["assetId"], 1)
+
+    def test_old_and_new_version_files_are_both_returned(self):
+        rows = [
+            row(
+                1, "员工须在费用发生后 30 日内提交报销材料。", page=1, kind="clause",
+                asset_id=1, display_name="报销制度", purpose="旧版报销制度",
+                file_name="2024年报销制度.pdf", keywords=["报销"],
+            ),
+            row(
+                2, "员工须在费用发生后 15 日内提交报销材料。", page=1, kind="clause",
+                asset_id=2, display_name="报销制度", purpose="新版报销制度",
+                file_name="2026年报销制度.pdf", keywords=["报销"],
+            ),
+        ]
+        result = retrieve.search_rows(rows, "对比新旧报销制度的区别")
+        self.assertEqual({hit["assetId"] for hit in result["hits"]}, {1, 2})
+
+
+class QueryExpansionTest(unittest.TestCase):
+    @staticmethod
+    def _document():
+        return [
+            row(
+                1, "展位规格不得超过 2 米。", page=1, kind="clause",
+                display_name="布展规范", purpose="展位搭建标准",
+                file_name="布展标准.pdf", keywords=["布展"],
+            )
+        ]
+
+    def test_semantic_paraphrase_recovers_target(self):
+        with mock.patch.object(config, "LLM_BASE_URL", "http://llm.invalid"), \
+             mock.patch.object(config, "EMBED_PROVIDER", "hash"), \
+             mock.patch.object(config, "QUERY_EXPANSION", "auto"), \
+             mock.patch.object(retrieve.llm, "chat", return_value='["展位规格限制"]') as chat:
+            result = retrieve.search_rows_expanded(self._document(), "哪份材料写了展板尺寸限制")
+        self.assertEqual(result["hits"][0]["assetId"], 1)
+        self.assertEqual(result["expandedQueries"], ["展位规格限制"])
+        self.assertEqual(chat.call_count, 1)
+
+    def test_missing_year_does_not_expand(self):
+        with mock.patch.object(config, "LLM_BASE_URL", "http://llm.invalid"), \
+             mock.patch.object(config, "EMBED_PROVIDER", "hash"), \
+             mock.patch.object(config, "QUERY_EXPANSION", "auto"), \
+             mock.patch.object(retrieve.llm, "chat") as chat:
+            result = retrieve.search_rows_expanded(self._document(), "2027 年展板尺寸限制")
+        self.assertEqual(result["reason"], "ENTITY_NOT_FOUND")
+        self.assertEqual(result["hits"], [])
+        chat.assert_not_called()
+
+    def test_exact_file_name_match_does_not_need_expansion(self):
+        rows = [
+            row(
+                1, "发票抬头必须填写公司全称。", page=1, kind="clause",
+                display_name="报销制度", purpose="公司报销规定",
+                file_name="2026年报销制度.pdf", keywords=["报销"],
+            )
+        ]
+        with mock.patch.object(config, "LLM_BASE_URL", "http://llm.invalid"), \
+             mock.patch.object(config, "EMBED_PROVIDER", "hash"), \
+             mock.patch.object(config, "QUERY_EXPANSION", "auto"), \
+             mock.patch.object(retrieve.llm, "chat") as chat:
+            result = retrieve.search_rows_expanded(rows, "2026年报销制度.pdf")
+        self.assertEqual(result["hits"][0]["assetId"], 1)
+        chat.assert_not_called()
+
+
+class AgentEvidenceTest(unittest.TestCase):
+    def test_worker_returns_matching_file_and_extra_evidence(self):
+        request = {
+            "query": "发票抬头是什么",
+            "documents": [
+                {
+                    "id": "1",
+                    "displayName": "报销制度",
+                    "fileName": "2026年报销制度.pdf",
+                    "purpose": "公司报销规定",
+                    "keywords": ["报销"],
+                    "fragments": [
+                        {"location": "第 1 页", "text": "发票抬头必须填写公司全称。"},
+                        {"location": "第 2 页", "text": "发票须在费用发生后 15 日内提交。"},
+                    ],
+                }
+            ],
+        }
+        with mock.patch.object(config, "LLM_BASE_URL", ""):
+            hits = java_search.search(request)
+        self.assertEqual([hit["id"] for hit in hits], ["1"])
+        self.assertIn("发票抬头", hits[0]["excerpt"])
+
+    def test_evidence_expands_other_chunks(self):
+        rows = [
+            {"id": 1, "page_from": 1, "kind": "clause", "text": "公司发票抬头为星海科技有限公司。"},
+            {"id": 2, "page_from": 2, "kind": "clause", "text": "附件须加盖财务专用章。"},
+        ]
+        hit = {"chunkId": 2, "excerpt": "附件须加盖财务专用章。"}
+        evidence = java_search._evidence(rows, hit, set(embed.analyze("发票抬头")), 4, 2400)
+        self.assertIn("星海科技有限公司", evidence)
+        self.assertIn("附件须加盖财务专用章", evidence)
 
 
 class AskFallbackTest(unittest.TestCase):

@@ -1467,7 +1467,7 @@ paths:
     post:
       tags: ["文件"]
       summary: "暂存上传文件"
-      description: "按会话限制同时最多 5 个暂存文件、合计最多 50 MiB。未晋升暂存文件闲置最长 24 小时。API-25"
+      description: "每个会话的暂存文件合计最多 50 MiB。未晋升暂存文件闲置最长 24 小时。API-25"
       operationId: "uploadFile"
       parameters:
         - name: "X-CSRF-Token"
@@ -1825,6 +1825,34 @@ paths:
           "$ref": "#/components/responses/Error409AssetInUseOrRevisionConflict"
         "422":
           "$ref": "#/components/responses/Error422ValidationFailed"
+  "/assets/{id}/preview":
+    get:
+      tags: ["文件"]
+      summary: "预览本人文件"
+      operationId: "getAssetPreview"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/PosID"
+      responses:
+        "200":
+          description: "DOCX 返回 UTF-8 HTML，其他文件返回原媒体类型和字节。"
+          content:
+            "text/html":
+              schema:
+                type: "string"
+            "*/*":
+              schema:
+                type: "string"
+                format: "binary"
+        "401":
+          description: "需要登录。"
+        "404":
+          description: "文件不存在或当前账号无权读取。"
+        "422":
+          description: "DOCX 无法转换。"
   "/assets/{id}/content":
     get:
       tags: ["文件"]
@@ -3338,7 +3366,7 @@ components:
                 properties:
                   code:
                     type: "string"
-                    enum: ["INPUT_TOO_LARGE"]
+                    enum: ["INPUT_TOO_LARGE","UPLOAD_LIMIT_REACHED"]
     Error415UnsupportedFileTypeOrUnsupportedMediaType:
       description: "UNSUPPORTED_FILE_TYPE。实际文件类型不支持\nUNSUPPORTED_MEDIA_TYPE。Content-Type 缺失或与端点不匹配"
       content:
@@ -4291,8 +4319,14 @@ components:
       properties:
         kind:
           type: "string"
-          enum: ["CANDIDATES","CLARIFICATION","NO_ACTION"]
-          description: "CANDIDATES / CLARIFICATION / NO_ACTION"
+          enum: ["ANSWER","CANDIDATES","CLARIFICATION","NO_ACTION"]
+          description: "ANSWER / CANDIDATES / CLARIFICATION / NO_ACTION"
+        message:
+          type: "string"
+          description: "NO_ACTION 时给出没有可执行操作的具体原因。"
+        analysisText:
+          type: "string"
+          description: "完整分析正文，ANSWER 时返回，CANDIDATES 可同时携带正文和候选操作。"
         candidates:
           type: "array"
           items:
@@ -4325,9 +4359,6 @@ components:
             required: ["clientId","action","draft"]
             additionalProperties: false
           description: "候选含 clientId、action、draft、可选 source；source 含 page/paragraph/row/column/excerpt 中可用字段"
-        message:
-          type: "string"
-          description: "可选；NO_ACTION/CLARIFICATION 时给用户直接展示的自然语言说明"
         questions:
           type: "array"
           items:
@@ -4553,7 +4584,7 @@ components:
       properties:
         code:
           type: "string"
-          enum: ["INVALID_REQUEST","AUTH_INVALID","AUTH_REQUIRED","CSRF_INVALID","FORBIDDEN","RESOURCE_NOT_FOUND","REVISION_CONFLICT","STATE_CONFLICT","ASSET_IN_USE","UPLOAD_EXPIRED","IDEMPOTENCY_CONFLICT","PLAN_CHANGED","RESULT_PENDING","UNDO_CONFLICT","INPUT_TOO_LARGE","UNSUPPORTED_MEDIA_TYPE","UNSUPPORTED_FILE_TYPE","VALIDATION_FAILED","PARSE_FAILED","INVALID_TRANSITION","DEPENDENCY_UNAVAILABLE"]
+          enum: ["INVALID_REQUEST","AUTH_INVALID","AUTH_REQUIRED","CSRF_INVALID","FORBIDDEN","RESOURCE_NOT_FOUND","REVISION_CONFLICT","STATE_CONFLICT","ASSET_IN_USE","UPLOAD_EXPIRED","IDEMPOTENCY_CONFLICT","PLAN_CHANGED","RESULT_PENDING","UNDO_CONFLICT","INPUT_TOO_LARGE","UPLOAD_LIMIT_REACHED","UNSUPPORTED_MEDIA_TYPE","UNSUPPORTED_FILE_TYPE","VALIDATION_FAILED","PARSE_FAILED","INVALID_TRANSITION","DEPENDENCY_UNAVAILABLE"]
         message:
           type: "string"
         requestId:
@@ -5178,6 +5209,9 @@ components:
         interactionId:
           "$ref": "#/components/schemas/UUID"
           description: "当前交互 UUID，格式 §1.1；如携带，须与上传所属交互一致。"
+        previousOperationId:
+          "$ref": "#/components/schemas/UUID"
+          description: "同账号上一份计划的编号，只使用有提交凭据且未撤销的新建事项。"
         prompt:
           type: "string"
           minLength: 1
@@ -5255,6 +5289,14 @@ components:
         revision:
           "$ref": "#/components/schemas/PosID"
           description: "必须等于目标最新修订；过时返回 409 REVISION_CONFLICT，见 §1.1。"
+        stepIds:
+          type: "array"
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          description: "所选步骤编号。确认时须与预览一致；省略时按整份计划预览或确认。"
+          items:
+            type: "string"
       required: ["revision"]
       additionalProperties: false
     ConfirmOperationUndoRequest:
@@ -5269,6 +5311,14 @@ components:
         fingerprint:
           "$ref": "#/components/schemas/Fingerprint"
           description: "64 位小写十六进制文本，使用服务器预览值，见 §1.1。"
+        stepIds:
+          type: "array"
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          description: "所选步骤编号。确认时须与预览一致；省略时按整份计划预览或确认。"
+          items:
+            type: "string"
       required: ["revision","undoBatchId","fingerprint"]
       additionalProperties: false
     CloseOperationShortcutRequest:

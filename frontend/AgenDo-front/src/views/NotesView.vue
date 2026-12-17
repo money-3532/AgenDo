@@ -48,7 +48,7 @@ watch(
         <p class="placeholder__hint">{{ ws.notesLoading ? '正在读取你的备忘。' : '点击左侧加号新建第一篇笔记。' }}</p>
       </template>
     </div>
-    <ImportDateModal :visible="!!arrangeEntry" :entry="arrangeEntry" @close="arrangeEntry = null" @saved="calendar.load" />
+    <ImportDateModal :visible="!!arrangeEntry" :entry="arrangeEntry" @close="arrangeEntry = null" @saved="calendar.refreshAfterMutation" />
   </AppLayout>
 </template>
 

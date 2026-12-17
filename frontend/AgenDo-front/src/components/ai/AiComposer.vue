@@ -99,7 +99,7 @@ const attach = () => {
 
     <div class="composer__foot">
       <button type="button" class="composer__link" :disabled="!canCancel" @click="$emit('cancel')">终止任务</button>
-      <button type="button" class="composer__link" @click="$emit('toggle-history')">{{ historyOpen ? '返回任务' : '历史对话' }}</button>
+      <button type="button" class="composer__link" @click="$emit('toggle-history')">{{ historyOpen ? '收起对话' : '历史对话' }}</button>
     </div>
   </footer>
 </template>

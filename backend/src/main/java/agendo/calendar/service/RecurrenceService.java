@@ -260,7 +260,7 @@ public class RecurrenceService {
         }
 
         private static Failure invalid() {
-            return CalendarEvent.invalid("重复日程规则无效");
+            return CalendarEvent.invalid("重复方式或日期不符合要求。请选择每天、每周或每月。每周需选择不重复的星期，每月需指定几号。");
         }
 
         boolean matches(LocalDate day) {

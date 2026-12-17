@@ -9,8 +9,10 @@ import { login } from '@/api'
 import { accountCapabilities } from '@/api/accounts'
 import AccountVerificationForm from '@/components/AccountVerificationForm.vue'
 import { useWorkspaceStore } from '@/stores/workspace'
+import { useAiStore } from '@/stores/ai'
 
 const ws = useWorkspaceStore()
+const ai = useAiStore()
 const router = useRouter()
 const route = useRoute()
 const identifier = ref('')
@@ -74,6 +76,7 @@ const submit = async () => {
       password: password.value,
     })
     ws.setAuth({ user })
+    ai.onLogin()
     const redirect = route.query.redirect
     await router.replace(
       typeof redirect === 'string' && /^\/(?![/\\])/.test(redirect) ? redirect : '/',

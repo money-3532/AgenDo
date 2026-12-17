@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AppModal from '@/components/ui/AppModal.vue'
+import AssetPreview from '@/components/asset/AssetPreview.vue'
 import { searchEntries } from '@/api'
 import { useWorkspaceStore } from '@/stores/workspace'
 import {
@@ -26,6 +27,7 @@ const hasFile = ref(false)
 const fileName = ref('')
 const busy = ref(false)
 const error = ref('')
+const previewAsset = ref(null)
 let intent
 
 async function run(task) {
@@ -65,6 +67,12 @@ function closeDetail() {
   if (busy.value) return
   selected.value = null
   if (route.params.id) router.replace({ name: 'library' })
+}
+function openPreview(asset) {
+  previewAsset.value = asset
+}
+function closePreview() {
+  previewAsset.value = null
 }
 
 /** 从路由打开详情；地址无效时回退到列表，避免停留在失效的详情路由 */
@@ -110,6 +118,7 @@ function saveMetadata() {
     })
     await load()
     await open(id)
+    ws.showToast('已保存')
   })
 }
 function remove() {
@@ -163,7 +172,7 @@ watch(() => route.params.id, (id, oldId) => {
       <p v-else-if="!assets.length && !busy">没有匹配的文件</p>
       <ul class="resource-list">
         <li v-for="asset in assets" :key="asset.id">
-          <a :href="assetContent(asset.id)" target="_blank" rel="noopener">{{ asset.displayName }}</a>
+          <a href="#" @click.prevent="openPreview(asset)">{{ asset.displayName }}</a>
           <button class="resource-button" type="button" :disabled="busy" @click="openDetail(asset.id)">详情</button>
           <a :href="assetContent(asset.id, true)">下载</a>
         </li>
@@ -192,9 +201,9 @@ watch(() => route.params.id, (id, oldId) => {
       </form>
 
       <div class="asset-actions">
-        <a class="asset-btn" :href="assetContent(selected.id)" target="_blank" rel="noopener">
+        <button class="asset-btn" type="button" @click="openPreview(selected)">
           <AppIcon name="arrow-up-right" :size="12" /> 打开
-        </a>
+        </button>
         <a class="asset-btn" :href="assetContent(selected.id, true)">
           <AppIcon name="import" :size="12" /> 下载
         </a>
@@ -242,6 +251,7 @@ watch(() => route.params.id, (id, oldId) => {
         <button class="asset-btn asset-btn--primary" type="submit" form="asset-form" :disabled="busy">保存更改</button>
       </template>
     </AppModal>
+    <AssetPreview :asset="previewAsset" @close="closePreview" />
   </AppLayout>
 </template>
 

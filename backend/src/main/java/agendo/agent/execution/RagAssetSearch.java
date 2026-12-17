@@ -5,6 +5,8 @@ import agendo.agent.input.DocumentExtractor;
 import agendo.asset.entity.Asset;
 import agendo.asset.service.AssetService;
 import agendo.common.contract.PhasePorts.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -23,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 
 @Component
 class RagAssetSearch {
+    private static final Logger LOG = LoggerFactory.getLogger(RagAssetSearch.class);
     private static final Duration BUDGET = Duration.ofSeconds(30);
     private static final int MAX_CORPUS_CHARS = 2_000_000;
     private final Semaphore workerSlot = new Semaphore(1);
@@ -53,9 +56,13 @@ class RagAssetSearch {
         try {
             return searchLibrary(actor, query, System.nanoTime() + BUDGET.toNanos());
         } catch (IOException | tools.jackson.core.JacksonException failure) {
+            LOG.warn("RAG search failed requestId={} query=\"{}\"", org.slf4j.MDC.get("requestId"),
+                    safeQuery(query), failure);
             throw unavailable(failure);
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
+            LOG.warn("RAG search interrupted requestId={} query=\"{}\"", org.slf4j.MDC.get("requestId"),
+                    safeQuery(query));
             throw unavailable(failure);
         } finally {
             workerSlot.release();
@@ -79,7 +86,8 @@ class RagAssetSearch {
                 characters += fragments.stream().mapToLong(fragment -> fragment.text().length()).sum();
                 if (characters > MAX_CORPUS_CHARS) throw unavailable(null);
                 String id = asset.id().decimal();
-                documents.add(new Document(id, asset.displayName(), asset.purpose(), asset.keywords(), fragments));
+                documents.add(new Document(id, asset.displayName(), asset.fileName(), asset.purpose(),
+                        asset.keywords(), fragments));
                 candidates.put(id, asset);
             }
             if (page.size() < 50) break;
@@ -90,19 +98,25 @@ class RagAssetSearch {
         var hits = runWorker(new Request(query, documents), deadline);
         if (!sessions.isAuthorized(actor)) throw unavailable(null);
         var result = new ArrayList<SearchHit>();
+        var topHits = new ArrayList<String>();
         for (var hit : hits) {
             var indexed = candidates.remove(hit.id());
             if (indexed == null) continue;
             try {
                 var current = assets.details(actor, indexed.id());
                 if (current.inLibrary() && current.revision().equals(indexed.revision())) {
+                    if (topHits.size() < 5) {
+                        topHits.add(current.displayName() + "｜" + current.fileName());
+                    }
                     result.add(new SearchHit(new Ref(ResourceType.ASSET, current.id()), current.displayName(),
-                            hit.location() + "：" + hit.excerpt(), null));
+                            summary(current, hit), null));
                 }
             } catch (AssetService.Failure failure) {
                 if (failure.status().value() != 404) throw failure;
             }
         }
+        LOG.info("RAG search requestId={} query=\"{}\" hits={} top={}",
+                org.slf4j.MDC.get("requestId"), safeQuery(query), result.size(), String.join("、", topHits));
         return List.copyOf(result);
     }
 
@@ -125,8 +139,8 @@ class RagAssetSearch {
             var builder = new ProcessBuilder(python, "-B", worker.toString(), input.toString(), output.toString())
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD);
-            builder.environment().put("AGENDO_EMBED_PROVIDER", "hash");
-            builder.environment().put("AGENDO_RERANK_PROVIDER", "heuristic");
+            // 不再强制 hash/heuristic：这里必须和 RAG 服务使用同一套 embedding/rerank 配置，
+            // 否则生产环境开启语义向量后，Agent 检索仍会退回词法匹配。
             process = builder.start();
             if (!process.waitFor(remaining(deadline), TimeUnit.NANOSECONDS) || process.exitValue() != 0) {
                 throw unavailable(null);
@@ -149,12 +163,29 @@ class RagAssetSearch {
         return nanos;
     }
 
+    private static String safeQuery(String query) {
+        String value = java.util.Objects.toString(query, "").replaceAll("\\s+", " ").strip();
+        return value.length() <= 200 ? value : value.substring(0, 200);
+    }
+
+    private static String summary(Asset asset, Hit hit) {
+        var parts = new ArrayList<String>();
+        if (asset.purpose() != null && !asset.purpose().isBlank()) {
+            parts.add("用途：" + asset.purpose());
+        }
+        if (asset.fileName() != null && !asset.fileName().isBlank()) {
+            parts.add("文件名：" + asset.fileName());
+        }
+        parts.add(hit.location() + "：" + hit.excerpt());
+        return String.join("｜", parts);
+    }
+
     private static IllegalStateException unavailable(Throwable cause) {
         return new IllegalStateException("资料正文检索暂不可用", cause);
     }
 
     private record Request(String query, List<Document> documents) {}
-    private record Document(String id, String displayName, String purpose, List<String> keywords,
+    private record Document(String id, String displayName, String fileName, String purpose, List<String> keywords,
                             List<SourceFragment> fragments) {}
     private record Hit(String id, String location, String excerpt) {}
 }

@@ -75,6 +75,10 @@ class RagAssetSearchTest {
         assertEquals(1, found.size());
         assertEquals(id, found.get(0).ref().id());
         assertTrue(found.get(0).summary().contains("录音笔申请"));
+        assertTrue(found.get(0).summary().contains("file.docx"));
+        var byFileName = search.search(actor, "file.docx");
+        assertEquals(1, byFileName.size());
+        assertEquals(id, byFileName.get(0).ref().id());
         assertTrue(search.search(other, "录音笔申请").isEmpty());
         assets.inLibrary = false;
         assertTrue(search.search(actor, "录音笔申请").isEmpty());
