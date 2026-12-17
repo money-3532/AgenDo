@@ -46,6 +46,15 @@ import static agendo.todo.entity.Todo.BUSINESS_ZONE;
 
 @Service
 public class TodoService implements TodoModuleApi, ReminderEligibility {
+    public static void validateAgentReminder(JsonNode fields) {
+        if (!fields.has("reminder")) return;
+        try {
+            TodoReminderPlan.Control.fromJson(fields.path("reminder"));
+        } catch (Failure invalid) {
+            throw new Failure(400, "INVALID_REQUEST", "待办提醒支持开启、暂停和关闭。需要提前几分钟提醒时，可以使用定时日程。");
+        }
+    }
+
     private static final String FIELDS = "id,revision,title,description,priority,status,reminder_control,resume_at,deadline_date,deadline_time";
     private static final String OVERDUE = "(deadline_date < ? OR (deadline_time IS NOT NULL AND TIMESTAMP(deadline_date,deadline_time) < ?))";
     private final TodoListCursor cursorCodec = new TodoListCursor();

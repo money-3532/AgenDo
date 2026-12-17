@@ -5209,6 +5209,20 @@ components:
         interactionId:
           "$ref": "#/components/schemas/UUID"
           description: "当前交互 UUID，格式 §1.1；如携带，须与上传所属交互一致。"
+        history:
+          type: array
+          items:
+            type: object
+            required: [role, text]
+            additionalProperties: false
+            properties:
+              role:
+                type: string
+                enum: [user, assistant]
+              text:
+                type: string
+              detail:
+                type: object
         previousOperationId:
           "$ref": "#/components/schemas/UUID"
           description: "同账号上一份计划的编号，只使用有提交凭据且未撤销的新建事项。"

@@ -91,6 +91,10 @@ public final class PhasePorts {
     }
 
     public interface AgentAnalysisApi {
+        default Analysis analyze(SessionActor actor, String prompt, Optional<ExtractedSource> source,
+                                 List<ConfirmedResult> recentResults, JsonNode history) {
+            return analyze(actor, prompt, source, recentResults);
+        }
         Analysis analyze(SessionActor actor, String prompt, Optional<ExtractedSource> source);
         default Analysis analyze(SessionActor actor, String prompt, Optional<ExtractedSource> source,
                                  List<ConfirmedResult> recentResults) {
@@ -186,7 +190,9 @@ public final class PhasePorts {
 
     public record StagedInput(String mediaType, long bytes, InputStream content) {}
     public record SourceFragment(String location, String text) {}
-    public record ExtractedSource(List<SourceFragment> fragments) {
+    public record ExtractedSource(List<SourceFragment> fragments,
+                                  @com.fasterxml.jackson.annotation.JsonIgnore UUID uploadId) {
+        public ExtractedSource(List<SourceFragment> fragments) { this(fragments, null); }
         public ExtractedSource { fragments = List.copyOf(fragments); }
     }
     public record Analysis(String kind, JsonNode candidates, String message) {}

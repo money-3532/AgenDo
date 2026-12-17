@@ -7,6 +7,7 @@ import agendo.common.contract.PosId;
 import agendo.common.http.BusinessRequest.Failure;
 import agendo.note.entity.NoteBody;
 import agendo.todo.api.TodoDraft;
+import agendo.todo.service.TodoService;
 import tools.jackson.databind.JsonNode;
 
 import java.util.Set;
@@ -18,7 +19,10 @@ public final class OperationDraftValidation {
     public static void validate(Action action, JsonNode fields) {
         switch (action) {
             case CALENDAR_CREATE -> CalendarService.validateAgentCreate(fields);
-            case TODO_CREATE -> TodoDraft.validate(fields, true);
+            case TODO_CREATE -> {
+                TodoDraft.validate(fields, true);
+                TodoService.validateAgentReminder(fields);
+            }
             case NOTE_CREATE -> {
                 NoteBody.keys(fields, Set.of("title", "body"));
                 var title = fields.path("title").asString("").strip();
@@ -45,9 +49,21 @@ public final class OperationDraftValidation {
                 requireVersionedTarget(action, fields);
                 if (!fields.path("changes").isObject() || fields.path("changes").isEmpty()
                         || fields.path("changes").has("revision")) throw invalid("请说明要修改哪些字段");
-                if (action == Action.TODO_UPDATE) TodoDraft.validate(fields.path("changes"), false);
+                if (action == Action.TODO_UPDATE) {
+                    TodoDraft.validate(fields.path("changes"), false);
+                    TodoService.validateAgentReminder(fields.path("changes"));
+                }
+                if (action == Action.NOTE_UPDATE && fields.path("changes").has("body")) {
+                    NoteBody.parse(fields.path("changes").path("body"));
+                }
             }
-            case TODO_DELETE, NOTE_DELETE, CALENDAR_DELETE, TODO_SET_STATE -> requireVersionedTarget(action, fields);
+            case TODO_SET_STATE -> {
+                requireVersionedTarget(action, fields);
+                if (!Set.of("COMPLETE", "CANCEL", "REOPEN").contains(fields.path("action").asString(""))) {
+                    throw invalid("请选择完成、取消或重新打开待办。");
+                }
+            }
+            case TODO_DELETE, NOTE_DELETE, CALENDAR_DELETE -> requireVersionedTarget(action, fields);
         }
     }
 

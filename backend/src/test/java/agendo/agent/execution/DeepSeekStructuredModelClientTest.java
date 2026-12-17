@@ -56,6 +56,28 @@ class DeepSeekStructuredModelClientTest {
     }
 
     @Test
+    void preservesHistoryAndCompressesOnlyOlderTurns() {
+        var history = json.createArrayNode();
+        history.addObject().put("role", "assistant").put("text", "按截止日期还是活动日期？");
+        respond(CANDIDATE);
+        var input = new StructuredModelClient.Input("截止日期", Optional.empty(), List.of(), history);
+        var client = client(Duration.ofSeconds(3));
+        client.analyze(input, q -> List.of());
+        assertEquals(history, json.readTree(requests.remove().at("/messages/1/content").asString()).path("history"));
+        for (int i = 0; i < 6; i++) history.addObject().put("role", "user").put("text", "文".repeat(8500));
+        respond("{\"summary\":\"按截止日期\"}");
+        respond(CANDIDATE);
+        client.analyze(input, q -> List.of());
+        assertFalse(requests.remove().has("tools"));
+        var user = json.readTree(requests.remove().at("/messages/1/content").asString());
+        assertEquals(4, user.path("history").size());
+        assertEquals("按截止日期", user.path("earlierSummary").asString());
+        history.addObject().put("role", "assistant").put("text", "字".repeat(30000));
+        assertThrows(StructuredModelClient.Unavailable.class, () -> client.analyze(input, q -> List.of()));
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test
     void sendsPromptAndSourceAndParsesCandidate() {
         respond(CANDIDATE);
         var input = new StructuredModelClient.Input("提取待办",
@@ -149,13 +171,38 @@ class DeepSeekStructuredModelClientTest {
     }
 
     @Test
+    void repairsEmptyContentWithoutRunningToolsAgain() {
+        respond(" ");
+        respond(CANDIDATE);
+        var input = new StructuredModelClient.Input("提交报名表", Optional.empty());
+        var result = client(Duration.ofSeconds(3)).analyze(input, query -> fail("不得执行额外搜索"));
+        assertEquals("CANDIDATES", result.kind());
+        assertEquals(2, requests.size());
+        requests.remove();
+        assertFalse(requests.remove().has("tools"));
+    }
+
+    @Test
+    void acceptsFencedJsonAndStringDraft() {
+        var answer = json.readTree(CANDIDATE);
+        var item = (tools.jackson.databind.node.ObjectNode) answer.path("candidates").path(0);
+        item.put("draft", item.path("draft").toString());
+        respond("```json\n" + answer + "\n```");
+        var input = new StructuredModelClient.Input("提交报名表", Optional.empty());
+        assertEquals("提交报名表", client(Duration.ofSeconds(3)).analyze(input, q -> List.of())
+                .candidates().path(0).path("draft").path("title").asString());
+    }
+
+    @Test
     void rejectsEmptyContent() {
+        respond(" ");
         respond(" ");
         assertUnavailable(Duration.ofSeconds(3), "模型回复格式无法解析，请重试");
     }
 
     @Test
     void rejectsInvalidCandidateFields() {
+        respond(CANDIDATE.replace("\"draft\":{", "\"draft\":null,\"other\":{"));
         respond(CANDIDATE.replace("\"draft\":{", "\"draft\":null,\"other\":{"));
         assertUnavailable(Duration.ofSeconds(3), "模型回复格式无法解析，请重试");
     }
