@@ -645,13 +645,15 @@ onBeforeUnmount(() => {
 .pet-layer {
   position: fixed;
   inset: 0;
-  /* 在页面内容之上，但在抽屉、浮层卡片与弹窗之下 */
-  z-index: 25;
+  /* 高于侧栏/抽屉/悬浮预览等普通层，低于弹窗(60)、下拉浮层(80)与 toast(90)，避免遮挡模态交互 */
+  z-index: 50;
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.5s ease;
   contain: layout paint;
+  /* 独立成转场组：月视图翻页时不被截进 root 快照，避免转场交叉淡入导致桌宠闪烁 */
+  view-transition-name: desktop-pet;
 }
 
 .pet-layer.is-ready {
@@ -826,5 +828,14 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--color-border);
   border-radius: 2px;
   transform: translateX(-50%) rotate(45deg);
+}
+</style>
+
+<style>
+/* 桌宠独立转场组不播放任何动画，月历翻页转场期间保持静态显示，消除新旧快照交叉淡入导致的闪烁 */
+::view-transition-group(desktop-pet),
+::view-transition-old(desktop-pet),
+::view-transition-new(desktop-pet) {
+  animation: none;
 }
 </style>

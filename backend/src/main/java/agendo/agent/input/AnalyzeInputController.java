@@ -17,6 +17,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -74,8 +75,12 @@ public class AnalyzeInputController {
             }
             var questions = "CLARIFICATION".equals(result.kind()) && result.message() != null
                     && !result.message().isBlank() ? List.of(Map.of("id", "q1", "text", result.message())) : List.of();
-            return ResponseEntity.ok().header("Cache-Control", "no-store")
-                    .body(Map.of("kind", result.kind(), "candidates", result.candidates(), "questions", questions));
+            var response = new LinkedHashMap<String, Object>();
+            response.put("kind", result.kind());
+            response.put("candidates", result.candidates());
+            response.put("questions", questions);
+            if (result.message() != null) response.put("message", result.message());
+            return ResponseEntity.ok().header("Cache-Control", "no-store").body(response);
         } catch (MissingUpload missing) {
             return error(409, "UPLOAD_EXPIRED", "临时文件已失效，请重新上传");
         } catch (NoSuchElementException missing) {

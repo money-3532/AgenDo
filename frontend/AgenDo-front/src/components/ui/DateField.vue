@@ -20,7 +20,8 @@ const position = ref({ top: 0, left: 0 })
 const cursor = ref({ year: 0, month: 0 })
 
 const display = computed(() => (props.modelValue ? props.modelValue.replaceAll('-', '/') : props.placeholder))
-const cells = computed(() => buildMonthCells({ ...cursor.value, rows: 6 }))
+// cursor.month 为 0-indexed（与 getMonth()/shiftMonth 自洽），buildMonthCells 约定 1-indexed，调用时 +1
+const cells = computed(() => buildMonthCells({ year: cursor.value.year, month: cursor.value.month + 1, rows: 6 }))
 const monthLabel = computed(() => `${cursor.value.year}年${cursor.value.month + 1}月`)
 
 function syncCursor() {
@@ -64,6 +65,30 @@ function shiftMonth(delta) {
   cursor.value = { year: next.getFullYear(), month: next.getMonth() }
 }
 
+/** 滚轮切换月份：一次连续滚动手势只翻一页，避免惯性连翻（与日历主视图 MonthGrid 行为一致） */
+const WHEEL_THRESHOLD = 48
+const WHEEL_IDLE = 260
+let wheelAccum = 0
+let wheelIdleTimer = 0
+let wheelReady = true
+
+function onPanelWheel(event) {
+  if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
+  // 阻止默认滚动，避免触发 window scroll 关闭面板
+  event.preventDefault()
+  wheelAccum += event.deltaY * (event.deltaMode === 1 ? 16 : 1)
+  if (wheelReady && Math.abs(wheelAccum) >= WHEEL_THRESHOLD) {
+    wheelReady = false
+    shiftMonth(wheelAccum > 0 ? 1 : -1)
+    wheelAccum = 0
+  }
+  clearTimeout(wheelIdleTimer)
+  wheelIdleTimer = setTimeout(() => {
+    wheelReady = true
+    wheelAccum = 0
+  }, WHEEL_IDLE)
+}
+
 function onPointerDown(event) {
   if (panel.value?.contains(event.target) || trigger.value?.contains(event.target)) return
   close()
@@ -88,7 +113,10 @@ function bind(on) {
 
 watch(open, value => bind(value))
 watch(() => props.disabled, value => value && close())
-onBeforeUnmount(() => bind(false))
+onBeforeUnmount(() => {
+  bind(false)
+  clearTimeout(wheelIdleTimer)
+})
 </script>
 
 <template>
@@ -115,6 +143,7 @@ onBeforeUnmount(() => bind(false))
         role="dialog"
         aria-label="选择日期"
         :style="{ top: `${position.top}px`, left: `${position.left}px` }"
+        @wheel="onPanelWheel"
       >
         <div class="date-panel__head">
           <span class="date-panel__month">{{ monthLabel }}</span>

@@ -48,8 +48,27 @@ const businessClock = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 })
 
+/** 取 Asia/Shanghai 时区下的小时与分钟，避免浏览器本地时区导致时间轴定位错位 */
+export const getBusinessClock = (value) => {
+  if (!value) return { hour: 0, minute: 0 }
+  const date = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(date.getTime())) return { hour: 0, minute: 0 }
+  const parts = businessClock.formatToParts(date)
+  const hour = Number(parts.find((part) => part.type === 'hour')?.value ?? 0)
+  const minute = Number(parts.find((part) => part.type === 'minute')?.value ?? 0)
+  return { hour, minute }
+}
+
 /** "14:00 — 15:00" */
 export const formatTimeRange = (start, end) => `${formatTime(start)} — ${formatTime(end)}`
+
+/** 日程起始时刻：全天日程统一显示「全天」，不展示 00:00—23:59 */
+export const formatEventTime = (detail) => (detail?.is_all_day ? '全天' : formatTime(detail?.start_at))
+
+/** 日程时间范围：全天日程统一显示「全天」 */
+export const formatEventTimeRange = (detail) => (
+  detail?.is_all_day ? '全天' : formatTimeRange(detail?.start_at, detail?.end_at)
+)
 
 /** 分组标题：今天 · 6月18日 周三 / 昨天 · 6月17日 周二 / 6月20日 · 周六 */
 export const formatDayGroupLabel = (key) => {

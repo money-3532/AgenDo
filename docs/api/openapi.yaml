@@ -4325,6 +4325,9 @@ components:
             required: ["clientId","action","draft"]
             additionalProperties: false
           description: "候选含 clientId、action、draft、可选 source；source 含 page/paragraph/row/column/excerpt 中可用字段"
+        message:
+          type: "string"
+          description: "可选；NO_ACTION/CLARIFICATION 时给用户直接展示的自然语言说明"
         questions:
           type: "array"
           items:

@@ -534,8 +534,15 @@ function analyze(prompt, input) {
   }
   const text = input?.type === 'TEXT' ? String(input.text || '') : ''
   const content = [prompt, text].filter(Boolean).join('\n')
-  if (/^(你好|您好|hi|hello|谢谢|thanks)[!！。.\s]*$/i.test(content.trim())) {
-    return { kind: 'NO_ACTION', candidates: [], questions: [] }
+  const trimmed = content.trim()
+  if (/^(你好|您好|hi|hello)[!！。.,，\s]*$/i.test(trimmed)) {
+    return {
+      kind: 'NO_ACTION', candidates: [], questions: [],
+      message: '你好！我是 AgenDo 助手，可以帮你查看和安排日程、待办和笔记。',
+    }
+  }
+  if (/^(谢谢|thanks)[!！。.,，\s]*$/i.test(trimmed)) {
+    return { kind: 'NO_ACTION', candidates: [], questions: [], message: '不客气，有需要随时找我。' }
   }
   const rawLines = content.split(/\n+/).map((item) => item.trim()).filter(Boolean)
   const instruction = rawLines.find((item) => /[：:]$/.test(item) || /^(请|帮我|帮忙|麻烦|把|将)/.test(item))

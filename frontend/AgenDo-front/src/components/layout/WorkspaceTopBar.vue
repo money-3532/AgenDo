@@ -5,18 +5,17 @@ import DateField from '@/components/ui/DateField.vue'
 import SelectField from '@/components/ui/SelectField.vue'
 import HintRotator from '@/components/layout/HintRotator.vue'
 import { dismissNotification, getCurrentUser, getNotifications, markNotificationRead, refKey, searchEntries } from '@/api'
-import { onMounted, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { reactive, ref, watch } from 'vue'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { canUsePush, disableDevice, enableDevice, isDeviceEnabled, refreshDeviceBinding } from '@/api/push'
 import { addDays, parseDateKey, toDateKey } from '@/utils/date'
 
-const emit = defineEmits(['open-entry'])
-defineProps({
+const props = defineProps({
   title: { type: String, default: '我的日程' },
   hint: { type: String, default: '' },
   hints: { type: Array, default: () => [] },
   search: { type: String, default: '搜索日程、待办与备忘' },
+  openEntry: { type: Function, default: null },
 })
 
 const keyword = ref('')
@@ -24,8 +23,6 @@ const dialog = ref('')
 const loading = ref(false)
 const results = ref([])
 let queryVersion = 0
-const route = useRoute()
-const router = useRouter()
 const ws = useWorkspaceStore()
 const lookup = reactive({ type: '', status: '', from: '', to: '' })
 const error = ref('')
@@ -42,6 +39,10 @@ const pushSupported = canUsePush()
 function changeType() {
   if (lookup.type && lookup.type !== 'TODO') lookup.status = ''
   if (lookup.type === 'NOTE') lookup.from = lookup.to = ''
+}
+
+async function openEntryById(id) {
+  try { await props.openEntry?.(id) } catch (failure) { ws.showToast(failure.message || '暂时无法打开该事项') }
 }
 
 async function openNotifications() {
@@ -86,19 +87,6 @@ watch(() => ws.user?.id, async (account) => {
     if (ws.user?.id === account) pushStatus.value = '暂时无法恢复本设备的推送订阅。'
   }
 }, { immediate: true })
-onMounted(async () => {
-  const id = route.query.notification
-  if (typeof id !== 'string' || !/^[1-9][0-9]*$/.test(id)) return
-  await showResults('站内通知', async () => {
-    const all = await getNotifications({ includeDismissed: true })
-    const selected = all.find(item => item.id === id)
-    return selected ? [selected, ...all.filter(item => item.id !== id && !item.dismissed)] : all.filter(item => !item.dismissed)
-  })
-  const query = { ...route.query }
-  delete query.notification
-  await router.replace({ query })
-})
-
 
 const closeResults = () => {
   queryVersion += 1
@@ -136,11 +124,11 @@ const openResult = async (item) => {
     try {
       if (!item.read) Object.assign(item, await markNotificationRead(item.id))
     } catch (failure) { error.value = failure.message; return }
-    id = refKey(item.target, item.occurrenceNo)
-    if (!id) return
+    id = item.target ? refKey(item.target, item.occurrenceNo) : null
+    if (!id) { error.value = '这条通知关联的事项已不可用。'; return }
   }
   closeResults()
-  emit('open-entry', id)
+  return openEntryById(id)
 }
 </script>
 

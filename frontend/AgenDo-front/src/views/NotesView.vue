@@ -16,6 +16,8 @@ const arrangeEntry = ref(null)
 
 const activeNote = computed(() => ws.notes.find((note) => note.id === route.params.id) || null)
 
+const retryNotes = () => ws.loadNotes()
+
 watch(
   () => [ws.notes.length, route.params.id],
   () => {
@@ -36,8 +38,15 @@ watch(
       <span class="placeholder__icon">
         <AppIcon name="notebook-pen" :size="20" />
       </span>
-      <p class="placeholder__title">正在打开笔记…</p>
-      <p class="placeholder__hint">在左侧列表选择一篇笔记，或点击加号新建。</p>
+      <template v-if="ws.notesError">
+        <p class="placeholder__title">笔记读取失败</p>
+        <p class="placeholder__hint">{{ ws.notesError }}</p>
+        <button class="placeholder__retry" type="button" @click="retryNotes">重新读取</button>
+      </template>
+      <template v-else>
+        <p class="placeholder__title">{{ ws.notesLoading ? '正在打开笔记…' : '还没有笔记' }}</p>
+        <p class="placeholder__hint">{{ ws.notesLoading ? '正在读取你的备忘。' : '点击左侧加号新建第一篇笔记。' }}</p>
+      </template>
     </div>
     <ImportDateModal :visible="!!arrangeEntry" :entry="arrangeEntry" @close="arrangeEntry = null" @saved="calendar.load" />
   </AppLayout>
@@ -76,5 +85,14 @@ watch(
 .placeholder__hint {
   font-size: var(--font-size-11);
   color: var(--color-text-muted);
+}
+
+.placeholder__retry {
+  padding: var(--space-6) var(--space-12);
+  border-radius: var(--radius-8);
+  background: var(--color-view-switch-bg);
+  font-size: var(--font-size-11);
+  color: var(--color-text-primary);
+  cursor: pointer;
 }
 </style>

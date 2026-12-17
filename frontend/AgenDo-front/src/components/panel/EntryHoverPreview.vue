@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import { formatTime } from '@/utils/date'
+import { formatEventTime, formatTime } from '@/utils/date'
 import { entryTypeLabel } from '@/utils/tags'
 
 const props = defineProps({
@@ -15,7 +15,7 @@ const related = computed(() => props.preview?.related || [])
 
 const timeLabel = computed(() => {
   if (!detail.value) return ''
-  if (entry.value.type === 'event') return formatTime(detail.value.start_at)
+  if (entry.value.type === 'event') return formatEventTime(detail.value)
   if (entry.value.type === 'todo') return formatTime(detail.value.due_at)
   return ''
 })
@@ -88,7 +88,7 @@ onBeforeUnmount(() => {
 })
 
 const relatedTime = (item) => {
-  if (item.entry.type === 'event') return formatTime(item.detail?.start_at)
+  if (item.entry.type === 'event') return formatEventTime(item.detail)
   if (item.entry.type === 'todo') return formatTime(item.detail?.due_at)
   return ''
 }

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import { formatTime } from '@/utils/date'
 
 const props = defineProps({
   messages: { type: Array, default: () => [] },
@@ -41,16 +42,13 @@ watch(
 const detailCount = (message) => message.detail?.steps?.length || 0
 
 const prompts = [
+  { icon: 'calendar', label: '今天下午三点我有什么事情' },
   { icon: 'square-plus', label: '创建待办：提交季度报告' },
   { icon: 'calendar-plus', label: '添加日程：周一项目评审' },
   { icon: 'notebook-pen', label: '记录笔记：会议纪要' },
 ]
 
-const timeLabel = (value) => {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-}
+const timeLabel = (value) => formatTime(value)
 </script>
 
 <template>
@@ -60,7 +58,7 @@ const timeLabel = (value) => {
         <AppIcon name="sparkles" :size="18" />
       </span>
       <h3 class="conversation__title">有什么可以帮你？</h3>
-      <p class="conversation__hint">用一句话描述要处理的事项，我会先给出候选操作，确认后再执行。</p>
+      <p class="conversation__hint">可以和我聊天，也可以直接说要处理的事项；涉及修改时我会先给出候选操作，确认后再执行。</p>
       <div class="conversation__prompts">
         <button v-for="item in prompts" :key="item.label" type="button" @click="$emit('pick', item.label)">
           <AppIcon :name="item.icon" :size="13" />

@@ -1,16 +1,19 @@
 <script setup>
 import { onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import { searchEntries } from '@/api'
+import { useWorkspaceStore } from '@/stores/workspace'
 import {
   assetContent, createAssetRelation, getAsset, getAssetReferences, getReferenceTitle,
   listLibrary, recycleAsset, removeAssetReference, saveFile, updateAsset,
 } from '@/api/resources'
 
 const route = useRoute()
+const router = useRouter()
+const ws = useWorkspaceStore()
 const q = ref('')
 const assets = ref([])
 const selected = ref(null)
@@ -52,6 +55,32 @@ async function open(id) {
   queryTarget.value = ''
   await readReferences(id)
 }
+
+/** 地址栏驱动详情：点「详情」只改路由，数据加载交给 watch 统一处理 */
+function openDetail(id) {
+  router.push({ name: 'library-file', params: { id } })
+}
+
+function closeDetail() {
+  if (busy.value) return
+  selected.value = null
+  if (route.params.id) router.replace({ name: 'library' })
+}
+
+/** 从路由打开详情；地址无效时回退到列表，避免停留在失效的详情路由 */
+async function openOrFallback(id) {
+  busy.value = true
+  error.value = ''
+  try {
+    await open(id)
+  } catch (failure) {
+    error.value = failure.message
+    selected.value = null
+    if (route.params.id === id) await router.replace({ name: 'library' })
+  } finally {
+    busy.value = false
+  }
+}
 function referenceIcon(ref) {
   const icons = { TODO: 'square-check', NOTE: 'file-text', CALENDAR_EVENT: 'calendar', CALENDAR_SERIES: 'calendar', ASSET: 'paperclip' }
   return icons[ref?.type] || 'link'
@@ -69,7 +98,7 @@ function upload() {
     fileName.value = ''
     fileInput.value.value = ''
     await load()
-    await open(asset.id)
+    openDetail(asset.id)
   })
 }
 function saveMetadata() {
@@ -92,13 +121,21 @@ function remove() {
     }
     selected.value = null
     await load()
+    // 文件已移入回收箱，避免地址栏停留在失效的文件详情路由
+    if (route.params.id) await router.replace({ name: 'library' })
+    ws.showToast('已移入回收箱，可在回收箱的「文件」分类恢复')
   })
 }
-onMounted(() => run(async () => {
-  await load()
-  if (route.params.id) await open(route.params.id)
-}))
-watch(() => route.params.id, id => { if (id) void run(() => open(id)) })
+onMounted(async () => {
+  await run(load)
+  if (route.params.id) await openOrFallback(route.params.id)
+})
+watch(() => route.params.id, (id, oldId) => {
+  if (id === oldId) return
+  if (id) { void openOrFallback(id); return }
+  // 离开文件详情路由时关闭弹窗，避免列表页残留详情浮层
+  selected.value = null
+})
 </script>
 
 <template>
@@ -123,15 +160,16 @@ watch(() => route.params.id, id => { if (id) void run(() => open(id)) })
         </div>
       </div>
       <p v-if="error && !selected" role="alert">{{ error }}</p>
-      <p v-if="!assets.length && !busy">没有匹配的文件</p>
+      <p v-else-if="!assets.length && !busy">没有匹配的文件</p>
       <ul class="resource-list">
         <li v-for="asset in assets" :key="asset.id">
-          <button type="button" :disabled="busy" @click="run(() => open(asset.id))">{{ asset.displayName }}</button>
+          <a :href="assetContent(asset.id)" target="_blank" rel="noopener">{{ asset.displayName }}</a>
+          <button class="resource-button" type="button" :disabled="busy" @click="openDetail(asset.id)">详情</button>
           <a :href="assetContent(asset.id, true)">下载</a>
         </li>
       </ul>
     </section>
-    <AppModal v-if="selected" title="文件详情" width="460px" @close="!busy && (selected = null)">
+    <AppModal v-if="selected" title="文件详情" width="460px" @close="closeDetail">
       <p v-if="error" class="asset-alert" role="alert">{{ error }}</p>
 
       <form id="asset-form" class="asset-form" @submit.prevent="saveMetadata">
@@ -200,7 +238,7 @@ watch(() => route.params.id, id => { if (id) void run(() => open(id)) })
       </section>
 
       <template #footer>
-        <button class="asset-btn" type="button" :disabled="busy" @click="selected = null">关闭</button>
+        <button class="asset-btn" type="button" :disabled="busy" @click="closeDetail">关闭</button>
         <button class="asset-btn asset-btn--primary" type="submit" form="asset-form" :disabled="busy">保存更改</button>
       </template>
     </AppModal>

@@ -26,8 +26,11 @@ export const useWorkspaceStore = defineStore('workspace', {
     todos: [],
     todoDetails: {},
     todoTags: {},
+    todosError: '',
     notes: [],
-    notesLoading: false,
+    // 初值 true：首屏在 bootstrap 触发 loadNotes 前先显示「正在打开」，避免闪一下「还没有笔记」
+    notesLoading: true,
+    notesError: '',
     importing: false,
     listPicker: { visible: false, noteId: null, noteTitle: '', tasks: [], defaultListId: 'list-work' },
     toast: null,
@@ -99,6 +102,7 @@ export const useWorkspaceStore = defineStore('workspace', {
 
     async loadTodos({ include_completed = true } = {}) {
       this.loading = true
+      this.todosError = ''
       try {
         const data = await getTodos({ include_completed })
         this.todos = data.entries
@@ -114,6 +118,9 @@ export const useWorkspaceStore = defineStore('workspace', {
         }
         this.todoTags = tagsByEntry
         this.tags = data.tags
+      } catch (failure) {
+        // 保留已有列表，仅记录错误，避免读取失败被当成「没有待办」
+        this.todosError = failure?.message || '暂时无法读取待办'
       } finally {
         this.loading = false
       }
@@ -121,9 +128,13 @@ export const useWorkspaceStore = defineStore('workspace', {
 
     async loadNotes() {
       this.notesLoading = true
+      this.notesError = ''
       try {
         const data = await getNotes()
         this.notes = data.entries
+      } catch (failure) {
+        // 保留已有笔记，仅记录错误，避免读取失败被当成「还没有笔记」
+        this.notesError = failure?.message || '暂时无法读取笔记'
       } finally {
         this.notesLoading = false
       }

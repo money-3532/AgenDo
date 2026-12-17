@@ -169,7 +169,7 @@ function fields() {
   }
   return {
     start_at: clock(draft.date, draft.allDay ? '00:00' : draft.start),
-    end_at: clock(draft.date, draft.allDay ? '00:00' : draft.end),
+    end_at: clock(draft.date, draft.allDay ? '23:59' : draft.end),
     is_all_day: draft.allDay, recurrence, reminder,
   }
 }

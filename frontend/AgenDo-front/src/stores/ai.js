@@ -1,7 +1,9 @@
 import { defineStore } from 'pinia'
+import { getCalendar, getTodos } from '@/api'
 import { request } from '@/api/http'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useCalendarStore } from '@/stores/calendar'
+import { answerConversation } from '@/utils/conversation'
 import { readChat, writeChat } from './chatHistory'
 
 const operationPath = (id) => '/operations/' + encodeURIComponent(id)
@@ -155,6 +157,18 @@ export const useAiStore = defineStore('ai', {
       this.draft = ''
       this.thinking = true
       try {
+        // 问候、日程/待办查询等自然对话优先在本地直接回答，避免落入“没有识别到操作”的提示。
+        // 附件、澄清追问和已上传输入仍交给操作分析接口，避免打断正在进行的任务。
+        if (!this.attachment && !this.clarificationPrompt && !this.input) {
+          const reply = await answerConversation(prompt, {
+            loadCalendar: getCalendar,
+            loadTodos: getTodos,
+          })
+          if (reply) {
+            this.pushMessage('ai', reply)
+            return
+          }
+        }
         this.interactionId ??= crypto.randomUUID()
         const fullPrompt = this.clarificationPrompt ? this.clarificationPrompt + '\n补充：' + prompt : prompt
         const body = { interactionId: this.interactionId, prompt: fullPrompt }
@@ -172,7 +186,8 @@ export const useAiStore = defineStore('ai', {
         if (analysis.kind === 'CLARIFICATION') {
           this.clarificationPrompt = fullPrompt
           this.questions = analysis.questions ?? []
-          this.pushMessage('ai', analysis.questions?.map((question) => question.text).join('\n') || '请补充具体要求。')
+          const questionText = analysis.questions?.map((question) => question.text).filter(Boolean).join('\n')
+          this.pushMessage('ai', questionText || analysis.message || '请补充具体要求。')
           return
         }
         this.interactionId = null
@@ -181,9 +196,11 @@ export const useAiStore = defineStore('ai', {
         this.input = null
         const candidates = prepareCandidates(analysis.candidates ?? [])
         if (analysis.kind === 'NO_ACTION' || !candidates.length) {
-          this.pushMessage('ai', analysis.kind === 'NO_ACTION'
-            ? '没有识别到可执行的操作，可以换一种说法再试。'
-            : '没有可执行的候选操作。')
+          const questionText = analysis.questions?.map((question) => question.text).filter(Boolean).join('\n')
+          const fallback = analysis.kind === 'NO_ACTION'
+            ? '我暂时没有理解你的意思，可以换个说法，或者直接问我「今天有什么安排」。'
+            : '我暂时没有整理出可执行的候选操作。'
+          this.pushMessage('ai', analysis.message || questionText || fallback)
           return
         }
         this.candidates = candidates

@@ -2778,7 +2778,7 @@ curl -i -X POST -b cookies.txt -H "X-CSRF-Token: $CSRF" "$BASE/recycle-bin/ASSET
 
 **POST /agent/analyze** · v1 · 设计中 · 普通用户，仅本人资源，校验 CSRF
 
-只返回候选或问题，来源不写入业务对象。
+只返回候选、自然语言说明或问题，来源不写入业务对象。
 
 **请求参数**
 
@@ -2816,6 +2816,7 @@ curl -i -X POST -b cookies.txt -H "X-CSRF-Token: $CSRF" "$BASE/agent/analyze" -H
 {
   "kind": "CLARIFICATION",
   "candidates": [],
+  "message": "提交报告的截止日期是什么？",
   "questions": [
     {
       "id": "q1",
@@ -3890,6 +3891,7 @@ curl -i -X DELETE -b cookies.txt -H "X-CSRF-Token: $CSRF" "$BASE/push-subscripti
 |---|---|---|
 | kind | enum | CANDIDATES / CLARIFICATION / NO_ACTION |
 | candidates | object[] | 候选含 clientId、action、draft、可选 source；source 含 page/paragraph/row/column/excerpt 中可用字段 |
+| message | string | 可选；NO_ACTION/CLARIFICATION 时给用户直接展示的自然语言说明 |
 | questions | object[] | 每项含 id、text |
 
 <a id="dto-operation"></a>

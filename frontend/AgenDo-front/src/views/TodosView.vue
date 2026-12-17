@@ -6,6 +6,7 @@ import { useWorkspaceStore } from '@/stores/workspace'
 import {
   TODAY_KEY,
   formatDateCN,
+  formatEventTime,
   formatTime,
   formatDayGroupLabel,
   parseDateKey,
@@ -49,6 +50,9 @@ onMounted(() => {
   cal.loadToday()
   if (!cal.entries.length) cal.load()
 })
+
+const retryTodos = () => ws.loadTodos()
+const retryToday = () => cal.loadToday()
 
 onBeforeUnmount(() => {
   clearTimeout(previewHideTimer)
@@ -157,12 +161,13 @@ const progressHint = computed(() => {
 const todayEvents = computed(() =>
   cal.todaySnapshot.entries
     .filter((entry) => entry.type === 'event' && cal.todaySnapshot.details[entry.id]?.dateKey === TODAY_KEY)
+    // 用真实开始时间排序，避免全天日程显示为「全天」后参与文本排序出错
+    .sort((a, b) => (cal.todaySnapshot.details[a.id]?.start_at || '').localeCompare(cal.todaySnapshot.details[b.id]?.start_at || ''))
     .map((entry) => ({
       ...entry,
-      time: formatTime(cal.todaySnapshot.details[entry.id]?.start_at),
+      time: formatEventTime(cal.todaySnapshot.details[entry.id]),
       tag: cal.todaySnapshot.details[entry.id]?.tags?.[0] || null,
     }))
-    .sort((a, b) => a.time.localeCompare(b.time))
     .slice(0, 4),
 )
 
@@ -334,7 +339,11 @@ const openPreviewEntry = (id) => {
               </ul>
             </section>
 
-            <p v-if="!scopeTodos.length" class="todo-card__empty">这里还没有待办，点击右上角新建一条。</p>
+            <p v-if="ws.todosError && !ws.todos.length" class="todo-card__empty" role="alert">
+              {{ ws.todosError }}
+              <button class="todo-card__retry" type="button" @click="retryTodos">重新读取</button>
+            </p>
+            <p v-else-if="!scopeTodos.length" class="todo-card__empty">这里还没有待办，点击右上角新建一条。</p>
           </div>
         </section>
 
@@ -364,6 +373,10 @@ const openPreviewEntry = (id) => {
                 ></i>
               </li>
             </ul>
+            <p v-else-if="cal.todayError" class="side-card__hint" role="alert">
+              {{ cal.todayError }}
+              <button class="todo-card__retry" type="button" @click="retryToday">重新读取</button>
+            </p>
             <p v-else class="side-card__hint">今天没有日程安排。</p>
           </section>
         </aside>
@@ -635,6 +648,13 @@ const openPreviewEntry = (id) => {
   padding: var(--space-24) 0;
   font-size: var(--font-size-11);
   color: var(--color-text-muted);
+}
+
+.todo-card__retry {
+  margin-left: var(--space-6);
+  font-size: var(--font-size-11);
+  color: var(--color-brand);
+  cursor: pointer;
 }
 
 .todos__side {

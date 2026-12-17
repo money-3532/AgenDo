@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import { formatTime } from '@/utils/date'
+import { formatEventTimeRange, getBusinessClock } from '@/utils/date'
 
 const props = defineProps({
   days: { type: Array, default: () => [] },
@@ -24,7 +24,14 @@ const hours = computed(() =>
 
 const bodyHeight = computed(() => (END_HOUR - START_HOUR) * HOUR_HEIGHT + 24)
 
-const eventsOf = (dayKey) => (props.entriesByDate[dayKey] || []).filter((entry) => entry.type === 'event')
+const isAllDay = (entry) => Boolean(props.details[entry.id]?.is_all_day)
+
+// 全天日程单独放在全天行，避免在时间轴里撑成整列色块遮挡其他日程
+const eventsOf = (dayKey) => (props.entriesByDate[dayKey] || []).filter((entry) => entry.type === 'event' && !isAllDay(entry))
+
+const allDayEventsOf = (dayKey) => (props.entriesByDate[dayKey] || []).filter((entry) => entry.type === 'event' && isAllDay(entry))
+
+const hasAllDay = computed(() => props.days.some((day) => allDayEventsOf(day.key).length))
 
 const todosOf = (dayKey) => (props.entriesByDate[dayKey] || []).filter((entry) => entry.type === 'todo')
 
@@ -77,8 +84,8 @@ onMounted(() => nextTick(refreshActive))
 watch(() => props.entriesByDate, () => nextTick(refreshActive))
 
 const spanTop = (detail) => {
-  const start = new Date(detail.start_at)
-  return (start.getHours() + start.getMinutes() / 60 - START_HOUR) * HOUR_HEIGHT
+  const { hour, minute } = getBusinessClock(detail.start_at)
+  return (hour + minute / 60 - START_HOUR) * HOUR_HEIGHT
 }
 
 const spanHeight = (detail) => {
@@ -105,7 +112,7 @@ const isCompact = (entry) => {
 const timeRange = (entry) => {
   const detail = props.details[entry.id]
   if (!detail) return ''
-  return `${formatTime(detail.start_at)} — ${formatTime(detail.end_at)}`
+  return formatEventTimeRange(detail)
 }
 
 const onColumnClick = (dayKey, event) => {
@@ -130,6 +137,30 @@ const onColumnClick = (dayKey, event) => {
         <span class="time-grid__date" :class="{ 'time-grid__date--today': day.isToday }">{{ day.day }}</span>
       </div>
     </header>
+
+    <div v-if="hasAllDay" class="time-grid__allday">
+      <div class="time-grid__allday-gutter"><span>全天</span></div>
+      <div class="time-grid__allday-columns">
+        <div
+          v-for="day in days"
+          :key="day.key"
+          class="time-grid__allday-cell"
+        >
+          <button
+            v-for="entry in allDayEventsOf(day.key)"
+            :key="entry.id"
+            class="allday-chip"
+            type="button"
+            :title="entry.title"
+            @click.stop="$emit('select', entry.id)"
+            @mouseenter="$emit('hover', entry, $event)"
+            @mouseleave="$emit('leave')"
+          >
+            <span class="allday-chip__title">{{ entry.title }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
 
     <div class="time-grid__body">
       <div class="time-grid__hours" :style="{ height: `${bodyHeight}px` }">
@@ -305,6 +336,71 @@ const onColumnClick = (dayKey, event) => {
 
 .time-grid__day--outside {
   opacity: 0.65;
+}
+
+.time-grid__allday {
+  display: flex;
+  flex-shrink: 0;
+  max-height: 84px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg-card);
+}
+
+.time-grid__allday-gutter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--color-border);
+  font-size: var(--font-size-10);
+  color: var(--color-text-muted);
+}
+
+.time-grid__allday-columns {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.time-grid__allday-cell {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-6);
+  border-left: 1px solid var(--color-border);
+  overflow-y: auto;
+}
+
+.time-grid__allday-cell:first-child {
+  border-left: none;
+}
+
+.allday-chip {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: var(--cell-chip-height);
+  padding: 0 var(--space-7);
+  overflow: hidden;
+  border-radius: var(--radius-4);
+  background: var(--color-tag-blue-bg);
+  font-size: var(--font-size-11);
+  line-height: 1;
+  color: var(--color-tag-blue-text);
+  text-align: left;
+}
+
+.allday-chip:hover {
+  filter: brightness(0.97);
+}
+
+.allday-chip__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .time-grid__body {

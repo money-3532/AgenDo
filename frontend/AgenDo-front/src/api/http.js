@@ -7,8 +7,10 @@ let csrfToken
 let sessionRequest
 
 // 写请求失败统一广播，由 main.js 转成 toast；401 走 session-expired 流程，不重复提示
+// 读请求只有断网或服务端异常才提示，404 等业务结果由调用方自行处理
 function notifyError(error, method) {
-  if (method === 'GET' || error.status === 401) return
+  if (error.status === 401) return
+  if (method === 'GET' && error.status && error.status < 500) return
   window.dispatchEvent(new CustomEvent('agendo:api-error', { detail: { message: error.message } }))
 }
 

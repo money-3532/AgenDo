@@ -49,6 +49,7 @@ export const useCalendarStore = defineStore('calendar', {
     details: {},
     /** 今日快照：其他页面（待办页）只读，不受日历当前月份/筛选影响 */
     todaySnapshot: { entries: [], details: {} },
+    todayError: null,
     tags: [],
     entryTags: [],
     overview: null,
@@ -221,8 +222,14 @@ export const useCalendarStore = defineStore('calendar', {
 
     /** 单独读取今天的条目，避免复用其他月份或筛选后的日历缓存 */
     async loadToday() {
-      const data = await getCalendar({ from: TODAY_KEY, to: TODAY_KEY, include_completed: true })
-      this.todaySnapshot = { entries: data.entries, details: this.buildDetails(data) }
+      this.todayError = null
+      try {
+        const data = await getCalendar({ from: TODAY_KEY, to: TODAY_KEY, include_completed: true })
+        this.todaySnapshot = { entries: data.entries, details: this.buildDetails(data) }
+      } catch (failure) {
+        // 保留上次成功的数据，仅记录错误，避免读取失败被当成「今天没有日程」
+        this.todayError = failure?.message || '暂时无法读取今日日程'
+      }
     },
 
     setView(view) {

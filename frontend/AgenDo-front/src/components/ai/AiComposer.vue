@@ -83,7 +83,7 @@ const attach = () => {
       <input
         v-model="ai.draft"
         type="text"
-        placeholder="继续补充要求，例如：提醒也一起改…"
+        placeholder="直接和 AgenDo 说，例如：今天下午三点我有什么事情？"
         @keyup.enter="ai.send()"
       />
       <button

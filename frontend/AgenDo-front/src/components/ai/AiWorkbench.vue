@@ -419,7 +419,8 @@ watch(
 .ai-root {
   position: fixed;
   inset: 0;
-  z-index: 45;
+  /* 高于桌宠(50)，打开对话时桌宠不能挡住输入框和发送按钮；仍低于弹窗(60) */
+  z-index: 55;
 }
 
 .ai-root__mask {
