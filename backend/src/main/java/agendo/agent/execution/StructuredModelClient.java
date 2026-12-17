@@ -17,7 +17,10 @@ public interface StructuredModelClient {
     }
 
     record Input(String prompt, Optional<ExtractedSource> untrustedSource,
-                 List<ConfirmedResult> recentResults) {
+                 List<ConfirmedResult> recentResults, tools.jackson.databind.JsonNode history) {
+        public Input(String prompt, Optional<ExtractedSource> source, List<ConfirmedResult> results) {
+            this(prompt, source, results, null);
+        }
         public Input(String prompt, Optional<ExtractedSource> untrustedSource) {
             this(prompt, untrustedSource, List.of());
         }
@@ -28,6 +31,7 @@ public interface StructuredModelClient {
     @FunctionalInterface
     interface ReadTools {
         List<SearchHit> searchOwned(String query);
+        default List<SearchHit> mentionedTodos() { return List.of(); }
 
         default ModuleResult browse(String module, String title, boolean readBody, int matchIndex, String cursor) {
             throw new IllegalArgumentException("当前分析不支持栏目查询");

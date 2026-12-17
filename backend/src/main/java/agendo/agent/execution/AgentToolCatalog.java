@@ -54,7 +54,8 @@ public class AgentToolCatalog {
         if (module.equals("LIBRARY")) {
             var rows = assets.list(actor, true, limit + 1, cursor, title, null);
             return new StructuredModelClient.ModuleResult(rows.stream().limit(limit)
-                    .map(agendo.asset.entity.Asset::displayName).toList(),
+                    .map(file -> Map.of("title", file.displayName(), "id", file.id().decimal(),
+                            "revision", file.revision().decimal())).toList(),
                     rows.size() > limit ? rows.get(limit - 1).id().decimal() : null, null);
         }
         if (module.equals("RECYCLE")) {
@@ -88,6 +89,20 @@ public class AgentToolCatalog {
         return new Page<>(hits, truncated ? "more" : null);
     }
 
+    List<SearchHit> mentionedTodos(SessionActor actor, String prompt) {
+        var owner = owners.get(ResourceType.TODO);
+        if (owner == null) return List.of();
+        String existing = prompt.replaceAll("(?:新?建|添加|新增|另加)(?:个|一个)?待办[^，。；,;\\n]*", "");
+        if (existing.isBlank()) return List.of();
+        var page = owner.search(actor, new SearchFilter(null, List.of(ResourceType.TODO), null, null, 50, null));
+        if (page.nextCursor() != null) return List.of();
+        return page.items().stream().filter(hit -> {
+            String title = hit.title();
+            return existing.contains(title) || (title.startsWith("交") && title.length() >= 3
+                    && existing.contains(title.substring(1) + "交了"));
+        }).toList();
+    }
+
     StructuredModelClient.ReadTools forActor(SessionActor actor) {
         return query -> {
             if (query == null || query.isBlank() || query.codePointCount(0, query.length()) > 200) {
@@ -99,10 +114,28 @@ public class AgentToolCatalog {
                 if (owner == null) continue;
                 var page = owner.search(actor, new SearchFilter(query.strip(), List.of(type), null, null, 10, null));
                 for (var hit : page.items()) {
-                    if (hit.ref().type() == type) hits.putIfAbsent(hit.occurrenceNo() == null ? List.of(hit.ref()) : List.of(hit.ref(), hit.occurrenceNo()), hit);
+                    if (hit.ref().type() != type) continue;
+                    if (type == ResourceType.NOTE && notes != null) {
+                        var note = notes.read(actor, hit.ref().id());
+                        hit = new SearchHit(hit.ref(), hit.title(), hit.summary(), null,
+                                Map.of("revision", note.revision().decimal()));
+                    }
+                    hits.putIfAbsent(hit.occurrenceNo() == null ? List.of(hit.ref()) : List.of(hit.ref(), hit.occurrenceNo()), hit);
                 }
             }
-            if (rag != null) for (var hit : rag.search(actor, query.strip())) hits.putIfAbsent(List.of(hit.ref()), hit);
+            if (assets != null) {
+                for (var file : assets.list(actor, true, 10, null, query.strip(), null)) {
+                    var ref = new Ref(ResourceType.ASSET, file.id());
+                    hits.put(List.of(ref), new SearchHit(ref, file.displayName(), file.purpose(), null,
+                            Map.of("revision", file.revision().decimal())));
+                }
+            }
+            if (rag != null) for (var hit : rag.search(actor, query.strip())) {
+                var key = List.of(hit.ref());
+                var named = hits.get(key);
+                hits.put(key, named == null ? hit : new SearchHit(hit.ref(), hit.title(), hit.summary(),
+                        hit.occurrenceNo(), named.details()));
+            }
             return new ArrayList<>(hits.values()).stream().limit(10).toList();
         };
     }

@@ -57,7 +57,7 @@ public class AnalyzeInputController {
         }
 
         try (var scope = org.slf4j.MDC.putCloseable("requestId", UUID.randomUUID().toString())) {
-            if (!body.isObject() || !Set.of("interactionId", "prompt", "input", "previousOperationId").containsAll(body.propertyNames())
+            if (!body.isObject() || !Set.of("interactionId", "prompt", "input", "previousOperationId", "history").containsAll(body.propertyNames())
                     || !request.getParameterMap().isEmpty()) return invalid();
             var interaction = uuid(body.path("interactionId"));
             var prompt = text(body.path("prompt"));
@@ -69,7 +69,16 @@ public class AnalyzeInputController {
             try {
                 var recentResults = body.has("previousOperationId")
                         ? operations.confirmedResults(actor, uuid(body.path("previousOperationId"))) : List.<agendo.common.contract.PhasePorts.ConfirmedResult>of();
-                result = provider.analyze(actor, prompt, source, recentResults);
+                var history = body.get("history");
+                if (history != null) {
+                    if (!history.isArray()) return invalid();
+                    for (var turn : history) {
+                        if (!Set.of("user", "assistant").contains(turn.path("role").asString(""))
+                                || !turn.path("text").isString()
+                                || !Set.of("role", "text", "detail").containsAll(turn.propertyNames())) return invalid();
+                    }
+                }
+                result = provider.analyze(actor, prompt, source, recentResults, history);
             } catch (agendo.operation.governance.service.OperationPlanService.Problem failure) {
                 return error(failure.status(), failure.code(), failure.getMessage());
             } catch (agendo.agent.execution.StructuredModelClient.Unavailable failure) {
@@ -128,7 +137,7 @@ public class AnalyzeInputController {
                 } catch (NoSuchElementException missing) {
                     throw new MissingUpload();
                 }
-                yield extract(file);
+                yield new ExtractedSource(extract(file).fragments(), id);
             }
             case "ASSET" -> {
                 fields(input, "assetId");

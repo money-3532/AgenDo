@@ -36,6 +36,7 @@ GET /api/v1/assets/{id}
 PATCH /api/v1/assets/{id}
 DELETE /api/v1/assets/{id}
 GET /api/v1/assets/{id}/content
+GET /api/v1/assets/{id}/preview
 GET /api/v1/assets/{id}/references
 GET /api/v1/library
 GET /api/v1/relations
