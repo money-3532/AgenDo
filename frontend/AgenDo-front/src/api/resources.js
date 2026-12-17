@@ -8,6 +8,8 @@ export const listAssets = () => readPages('/assets')
 export const getAsset = id => request(asset(id))
 export const getAssetReferences = id => readPages(asset(id) + '/references')
 export const assetContent = (id, download = false) => '/api/v1' + asset(id) + '/content' + (download ? '?download=true' : '')
+export const assetPreviewUrl = id => '/api/v1' + asset(id) + '/preview'
+export const DOCX_MEDIA_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 export const updateAsset = (id, body) => request(asset(id), { method: 'PATCH', body })
 export const recycleAsset = ({ id, revision }) => request(asset(id), { method: 'DELETE', query: { revision } })
 export const createAssetRelation = (id, target) => request('/relations', {

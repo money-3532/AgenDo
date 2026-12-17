@@ -4,6 +4,7 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import { TODAY_KEY, formatDateCN, formatTime, toDateKey } from '@/utils/date'
 import { useAiStore } from '@/stores/ai'
 import AiCandidateList from './AiCandidateList.vue'
+import AiCandidateCard from './AiCandidateCard.vue'
 import AiPlanPreview from './AiPlanPreview.vue'
 import AiResultPanel from './AiResultPanel.vue'
 import AiUndoSheet from './AiUndoSheet.vue'
@@ -11,6 +12,7 @@ import AiConfirmBar from './AiConfirmBar.vue'
 import AiComposer from './AiComposer.vue'
 import AiConversation from './AiConversation.vue'
 import AiStatusBar from './AiStatusBar.vue'
+import AiSessionList from './AiSessionList.vue'
 
 const props = defineProps({
   taskData: { type: Object, default: null },
@@ -19,7 +21,7 @@ const props = defineProps({
 defineEmits(['close', 'confirm', 'cancel', 'open-entry'])
 
 const ai = useAiStore()
-const showHistory = ref(false)
+const sessionsCollapsed = ref(false)
 const bodyRef = ref(null)
 const activeIndex = ref(0)
 
@@ -76,11 +78,29 @@ const jumpTo = (index) => {
 
 const tipText = (message) => (message?.text || '').replace(/\s+/g, ' ').trim() || '对话记录'
 
+/** 打字过程中若用户停留在底部附近则自动跟随滚动，避免逐字新增内容被推出视口 */
+const onTyping = () => {
+  const el = bodyRef.value
+  if (!el) return
+  if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) {
+    el.scrollTop = el.scrollHeight
+  }
+}
+
+/** 「返回当前任务」：从历史计划核对视图回到当前任务 */
+const backToCurrent = () => {
+  if (ai.historyViewId) ai.returnToCurrent()
+}
+
 const task = computed(() => props.taskData?.task || null)
 const steps = computed(() => props.taskData?.steps || [])
 const phase = computed(() => props.taskData?.operation?.phase)
 const doneCount = computed(() => steps.value.filter((step) => step.status === 'SUCCEEDED').length)
 const stopReason = computed(() => props.taskData?.operation?.stopReason || '')
+
+const noticeIcon = computed(() => ({
+  running: 'hourglass', success: 'check', info: 'info',
+}[ai.verifyNotice?.tone] || 'info'))
 
 const PLAN_TEXT = '已生成执行计划，请核对后确认。'
 const CANDIDATE_TEXT = '已整理候选操作，可逐项核对后预览。'
@@ -98,13 +118,21 @@ const autoOpenMessageId = computed(() => {
   return null
 })
 
-/** 当前任务（含旧版对话里最后一条计划/候选消息）展示实时面板，其余展示快照 */
+/** 同一计划编号的多条预览消息仅最新一条作为实时计划，其余按快照展示，避免重复的实时预览与确认入口 */
+const livePlanMessageId = computed(() => {
+  if (!task.value?.id) return null
+  const matches = ai.messages.filter(m => m.role === 'ai' && m.detail?.planId === task.value.id)
+  return matches.at(-1)?.id ?? null
+})
+
+/** 当前任务（含旧版对话里最后一条计划消息）展示实时面板；候选消息仅在编辑态展示候选面板，其余展示快照 */
 const isLiveDetail = (message) => {
-  if (message.detail?.planId && task.value?.id === message.detail.planId) return true
+  if (message.detail?.planId) return message.id === livePlanMessageId.value
   if (message.text === PLAN_TEXT && !message.detail) {
     return Boolean(task.value?.id && lastAiMessage(PLAN_TEXT)?.id === message.id)
   }
-  if (message.text === CANDIDATE_TEXT) return lastAiMessage(CANDIDATE_TEXT)?.id === message.id
+  // 候选消息仅在编辑候选阶段展示实时面板；预览后不再渲染，避免与计划消息重复出现执行计划
+  if (message.text === CANDIDATE_TEXT) return ai.editingCandidates && lastAiMessage(CANDIDATE_TEXT)?.id === message.id
   return false
 }
 
@@ -129,7 +157,7 @@ watch(
   <div v-if="taskData" class="ai-root">
     <div class="ai-root__mask" @click="$emit('close')"></div>
 
-    <aside class="ai-drawer" role="dialog" aria-modal="true" aria-label="智能任务工作台">
+    <aside class="ai-drawer" :class="{ 'ai-drawer--wide': !sessionsCollapsed }" role="dialog" aria-modal="true" aria-label="智能任务工作台">
       <header class="ai-drawer__head">
         <div class="ai-drawer__identity">
           <span class="ai-drawer__icon">
@@ -146,6 +174,9 @@ watch(
       </header>
 
       <div class="ai-drawer__main">
+        <AiSessionList :collapsed="sessionsCollapsed" @toggle="sessionsCollapsed = !sessionsCollapsed" />
+
+        <div class="ai-drawer__content">
         <nav v-if="userMessages.length" class="ai-rail" aria-label="我的提问记录">
           <button
             v-for="(message, index) in userMessages"
@@ -175,12 +206,19 @@ watch(
           :class="{ 'ai-drawer__body--loading': loading, 'ai-drawer__body--railed': ai.messages.length }"
           @scroll.passive="onBodyScroll"
         >
+          <p v-if="ai.verifyNotice" class="ai-notice" :class="`ai-notice--${ai.verifyNotice.tone}`" role="status">
+            <AppIcon :name="noticeIcon" :size="12" />
+            {{ ai.verifyNotice.text }}
+          </p>
         <AiConversation
           :messages="ai.messages"
           :thinking="ai.thinking"
           :questions="ai.questions"
           :auto-open-id="autoOpenMessageId"
+          :editing-candidates="ai.editingCandidates"
           @pick="(text) => (ai.draft = text)"
+          @typing="onTyping"
+          @typed="(id) => ai.markStreamed(id)"
         >
           <template #detail="{ message }">
             <template v-if="isLiveDetail(message)">
@@ -211,35 +249,60 @@ watch(
                 @confirm="$emit('confirm')"
               />
             </template>
-            <AiPlanPreview
-              v-else-if="message.detail?.steps?.length"
-              :steps="message.detail.steps"
-              @open-entry="id => $emit('open-entry', id)"
-            />
+            <template v-else-if="message.detail?.kind === 'candidates' && message.detail.candidates?.length">
+              <section class="plan">
+                <header class="plan__head">
+                  <h3 class="plan__title">核对候选操作</h3>
+                  <span class="plan__note">共 {{ message.detail.candidates.length }} 项</span>
+                </header>
+                <AiCandidateCard
+                  v-for="(candidate, index) in message.detail.candidates"
+                  :key="candidate.stepId"
+                  :index="index"
+                  :candidate="candidate"
+                  readonly
+                  disabled
+                />
+              </section>
+            </template>
+            <template v-else-if="message.detail?.steps?.length">
+              <AiPlanPreview
+                :steps="message.detail.steps"
+                @open-entry="id => $emit('open-entry', id)"
+              />
+              <button
+                v-if="message.detail.planId"
+                class="ai-detail-verify"
+                type="button"
+                :disabled="loading"
+                @click="ai.openTask(message.detail.planId)"
+              >核对结果</button>
+            </template>
             <p v-else class="ai-detail-empty">该任务来自旧版对话记录，未保存可展开的步骤详情。</p>
           </template>
         </AiConversation>
 
         <button
-          v-if="showHistory && task"
+          v-if="ai.historyViewId && task"
           class="ai-drawer__back"
           type="button"
-          @click="showHistory = false"
+          @click="backToCurrent"
         >返回当前任务</button>
 
-        <p v-if="!showHistory && ai.taskError" class="ai-error" role="status">
+        <p v-if="ai.taskError" class="ai-error" role="status">
           <AppIcon name="alert-triangle" :size="12" />
           {{ ai.taskError }}
         </p>
+        </div>
         </div>
       </div>
 
       <AiComposer
         :loading="loading"
         :phase="phase"
-        :history-open="showHistory"
+        :history-open="!sessionsCollapsed"
         @cancel="$emit('cancel')"
-        @toggle-history="showHistory = !showHistory"
+        @toggle-history="sessionsCollapsed = !sessionsCollapsed"
       />
     </aside>
   </div>
@@ -440,6 +503,11 @@ watch(
   box-shadow: var(--shadow-drawer);
 }
 
+/* 会话侧栏展开时给右侧内容区留出足够宽度 */
+.ai-drawer--wide {
+  width: clamp(640px, 62vw, 980px);
+}
+
 .ai-drawer__head {
   display: flex;
   align-items: center;
@@ -486,6 +554,14 @@ watch(
   display: flex;
   flex: 1;
   min-height: 0;
+}
+
+/* 会话侧栏右侧的内容容器：圆点导航与消息区的定位参照 */
+.ai-drawer__content {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
 }
 
 /* 左侧对话记录导航：圆点随滚动高亮，hover 显示消息摘要 */
@@ -637,5 +713,58 @@ watch(
   font-size: var(--font-size-10);
   line-height: 1.6;
   color: var(--color-danger-text);
+}
+
+/* 核对结果的瞬时反馈条：吸顶保证滚动到下方点击时也可见 */
+.ai-notice {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  margin-bottom: var(--space-8);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-8);
+  font-size: var(--font-size-10);
+  line-height: 1.6;
+}
+
+.ai-notice--info {
+  background: var(--color-tag-neutral-bg);
+  color: var(--color-text-secondary);
+}
+
+.ai-notice--success {
+  background: var(--color-tag-green-bg);
+  color: var(--color-tag-green-text);
+}
+
+.ai-notice--running {
+  background: var(--color-tag-blue-bg);
+  color: var(--color-tag-blue-text);
+}
+
+/* 历史计划快照下的「核对结果」按钮 */
+.ai-detail-verify {
+  align-self: flex-start;
+  height: 26px;
+  padding: 0 var(--space-12);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius-6);
+  background: var(--color-bg-card);
+  font-size: var(--font-size-10);
+  color: var(--color-text-secondary);
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.ai-detail-verify:hover {
+  border-color: var(--color-brand);
+  color: var(--color-brand);
+}
+
+.ai-detail-verify:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 </style>

@@ -9,6 +9,7 @@ import {
   toggleTodo as apiToggleTodo,
   logout as apiLogout,
 } from '@/api'
+import { useCalendarStore } from '@/stores/calendar'
 
 let toastTimer = null
 
@@ -147,7 +148,8 @@ export const useWorkspaceStore = defineStore('workspace', {
       const { entry: updated } = await apiToggleTodo(entryId, next, entry.revision)
       Object.assign(entry, updated)
       this.todoDetails[entryId] = updated.detail
-      await this.refreshMeta()
+      // 待办完成状态会影响侧栏简报的待办进度，同步刷新简报
+      await Promise.all([this.refreshMeta(), useCalendarStore().loadSummary()])
     },
 
     updateNoteRevision(entry) {

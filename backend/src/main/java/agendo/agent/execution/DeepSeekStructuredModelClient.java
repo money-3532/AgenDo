@@ -34,8 +34,12 @@ final class DeepSeekStructuredModelClient implements StructuredModelClient {
             待办只使用 title、description、deadline、priority、reminder，缺失信息省略。说明和原文引用写入 description，
             来源位置保留在候选的 source 中。禁止使用 dueDate、note。仅日期用 DATE，明确时刻才用
             {"type":"DATETIME","date":"2099-12-03","time":"14:30"}。TODO_UPDATE 的 draft 包含 id、revision、changes，变更字段放在 changes。
-            日程示例：{"clientId":"event-1","action":"CALENDAR_CREATE",
-            "draft":{"title":"报名截止","date":"2099-12-03","allDay":true}}
+            日程字段只允许 title、date、allDay、startTime、endTime、description、location、reminder，
+            缺失信息省略，禁止使用 time、dueDate 等其它字段。全天示例：{"clientId":"event-1","action":"CALENDAR_CREATE",
+            "draft":{"title":"报名截止","date":"2099-12-03","allDay":true}}；
+            定时示例：{"clientId":"event-2","action":"CALENDAR_CREATE",
+            "draft":{"title":"团队周会","date":"2099-12-03","allDay":false,"startTime":"14:00","endTime":"15:00"}}。
+            非全天日程必须同时给出 startTime 和 endTime，格式 HH:MM，且 endTime 不早于 startTime。
             clientId 在本次结果中唯一，draft 只包含该操作所需的业务字段。
             现有对象的 id 使用搜索结果中的字符串；不要猜测已有对象的版本。
             无可执行建议时返回 NO_ACTION，需要补充信息时返回 CLARIFICATION。

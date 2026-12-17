@@ -8,12 +8,8 @@ import { useAiStore } from '@/stores/ai'
 const PET_URL = `${import.meta.env.BASE_URL}pet/agendo_pet.glb`
 const DRACO_URL = `${import.meta.env.BASE_URL}draco/`
 
-/** 桌宠尺寸固定，站在右下角这块「小舞台」里不动 */
+/** 桌宠尺寸固定，可在整个视口范围内拖动 */
 const PET_HEIGHT = 96
-const ROAM_WIDTH = 260
-const ROAM_HEIGHT = 150
-const ROAM_RIGHT = 24
-const ROAM_BOTTOM = 44
 /** 模型正面朝 +Z（面屏/眼睛在 +Z），相机也在 +Z，所以不需要额外旋转 */
 const FACE_CAMERA = 0
 
@@ -42,6 +38,24 @@ const GREETING_LINES = [
 ]
 const pickGreeting = () => GREETING_LINES[Math.floor(Math.random() * GREETING_LINES.length)]
 
+/** 站立时主动搭话的话：一半问要不要帮忙，一半鼓励/陪伴，避免一直重复同一句 */
+const CHAT_LINES = [
+  '需要我帮你做点什么吗？',
+  '有什么我能帮忙的，尽管说～',
+  '要我帮你整理一下今天的任务吗？',
+  '有需要我记录的待办或日程吗？',
+  '需要我帮你分析点什么吗？',
+  '加油，你一定可以的！',
+  '累了就休息一下，我陪着你～',
+  '慢慢来，不着急。',
+  '记得喝水，照顾好自己哦～',
+  '一件一件来，都会完成的！',
+  '今天也辛苦了，继续加油～',
+  '我在这儿，随时待命。',
+  '专注当下，你做得很好。',
+]
+const pickChat = () => CHAT_LINES[Math.floor(Math.random() * CHAT_LINES.length)]
+
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 
 let renderer = null
@@ -68,11 +82,18 @@ let mode = 'stand'
 /** 进入页面先连播两次招手，之后保持站立 */
 const GREET_LOOPS = 2
 
-/** 用户 1~2 分钟没操作鼠标/键盘就进入打瞌睡 */
-const IDLE_MIN = 60
-const IDLE_MAX = 120
+/** 用户 4 分钟没操作鼠标/键盘就进入打瞌睡 */
+const IDLE_MIN = 240
+const IDLE_MAX = 240
 let idleThreshold = IDLE_MIN + Math.random() * (IDLE_MAX - IDLE_MIN)
 let lastActivity = 0
+
+/** 站立时每隔一段时间主动搭一句话；打瞌睡 / 思考 / 打招呼时不插话 */
+const CHAT_GAP_MIN = 12
+const CHAT_GAP_MAX = 25
+const CHAT_SHOW = 5
+let chatTimer = null
+let chatHideTimer = null
 
 /** GLB 里 Doze 的低头幅度只有 30° 左右，96px 高的桌宠在屏上只挪动约 5px，这里把角度补进动作本身 */
 const DOZE_EXTRA_PITCH = { chest: 1, neck: 3, head: 6 }
@@ -91,14 +112,14 @@ let dragMoved = false
 const dragStart = { x: 0, y: 0 }
 const dragOffset = { x: 0, y: 0 }
 
-/** 右下角固定的小块活动区域 */
+/** 全局活动范围：桌宠可拖到视口任意位置，边缘只留出模型自身尺寸的缓冲，避免被裁 */
 const roamArea = () => {
-  const maxX = Math.max(ROAM_WIDTH + ROAM_RIGHT, viewport.width - ROAM_RIGHT)
+  const halfW = (PET_HEIGHT * 0.62) / 2
   return {
-    minX: maxX - ROAM_WIDTH,
-    maxX,
-    minY: ROAM_BOTTOM,
-    maxY: ROAM_BOTTOM + ROAM_HEIGHT,
+    minX: halfW,
+    maxX: Math.max(halfW, viewport.width - halfW),
+    minY: 0,
+    maxY: Math.max(0, viewport.height - PET_HEIGHT),
   }
 }
 
@@ -137,6 +158,7 @@ const enterStand = (fade = 0.3) => {
   showBubble.value = false
   eyeTarget = 0
   playAction('stand', fade)
+  scheduleChat()
 }
 
 /** 首次进入页面：连播两次招手，播完自动回到站立 */
@@ -147,6 +169,7 @@ const playGreeting = () => {
     return
   }
   mode = 'greet'
+  clearChatTimers()
   showMarks.value = false
   eyeTarget = 0
   bubbleText.value = pickGreeting()
@@ -163,6 +186,7 @@ const playGreeting = () => {
 
 const enterThinking = () => {
   mode = 'thinking'
+  clearChatTimers()
   showMarks.value = true
   marksKind.value = 'question'
   showBubble.value = false
@@ -172,6 +196,7 @@ const enterThinking = () => {
 
 const enterDoze = () => {
   mode = 'doze'
+  clearChatTimers()
   marksKind.value = 'zzz'
   showMarks.value = true
   showBubble.value = false
@@ -182,9 +207,45 @@ const enterDoze = () => {
 /** 用户有操作就唤醒 */
 const wakeUp = () => {
   lastActivity = performance.now()
+  // 用户刚操作完，把下一次搭话的计时重新开始，避免用户正忙时被搭话打断
+  if (mode === 'stand') scheduleChat()
   if (mode !== 'doze') return
   eyeTarget = 0
   enterStand()
+}
+
+/** 清理搭话相关定时器 */
+const clearChatTimers = () => {
+  clearTimeout(chatTimer)
+  clearTimeout(chatHideTimer)
+  chatTimer = null
+  chatHideTimer = null
+}
+
+/** 安排下一次搭话（从现在起 30~60 秒后） */
+const scheduleChat = () => {
+  if (disposed) return
+  clearTimeout(chatTimer)
+  const delay = (CHAT_GAP_MIN + Math.random() * (CHAT_GAP_MAX - CHAT_GAP_MIN)) * 1000
+  chatTimer = setTimeout(sayChat, delay)
+}
+
+/** 桌宠主动说一句话，仅在清醒站立时显示 */
+const sayChat = () => {
+  chatTimer = null
+  if (mode !== 'stand' || aiWorking.value || disposed) {
+    scheduleChat()
+    return
+  }
+  bubbleText.value = pickChat()
+  showBubble.value = true
+  nextTick(updateBubbleStyle)
+  clearTimeout(chatHideTimer)
+  chatHideTimer = setTimeout(() => {
+    showBubble.value = false
+    chatHideTimer = null
+    scheduleChat()
+  }, CHAT_SHOW * 1000)
 }
 
 /** 把额外的低头角度烘进 Doze 动作关键帧：每帧改骨骼会污染混合器基准，唤醒后头会一直转 */
@@ -471,6 +532,7 @@ const tick = (now) => {
 const onPointerDown = (event) => {
   if (event.button !== 0 || !loaded) return
   showBubble.value = false
+  clearChatTimers()
   dragging = true
   dragMoved = false
   dragStart.x = event.clientX
@@ -502,6 +564,8 @@ const onPointerUp = (event) => {
     return
   }
   aiStore.openTask()
+  // 点击打开工作台后回到站立；若 AI 随即开始干活，会自动切到思考态
+  if (mode === 'drag') enterStand()
 }
 
 const onVisibilityChange = () => {
@@ -595,6 +659,7 @@ onMounted(() => {  const stage = stageEl.value
 
 onBeforeUnmount(() => {
   disposed = true
+  clearChatTimers()
   cancelAnimationFrame(rafId)
   resizeObserver?.disconnect()
   bubbleResizeObserver?.disconnect()

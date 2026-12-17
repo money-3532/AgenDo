@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { ref, watch, onUnmounted } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { formatTime } from '@/utils/date'
 
@@ -8,8 +8,9 @@ const props = defineProps({
   thinking: { type: Boolean, default: false },
   questions: { type: Array, default: () => [] },
   autoOpenId: { type: [Number, String], default: null },
+  editingCandidates: { type: Boolean, default: false },
 })
-defineEmits(['pick'])
+const emit = defineEmits(['pick', 'typing', 'typed'])
 
 const PLAN_TEXT = '已生成执行计划，请核对后确认。'
 const CANDIDATE_TEXT = '已整理候选操作，可逐项核对后预览。'
@@ -39,7 +40,18 @@ watch(
   { immediate: true },
 )
 
-const detailCount = (message) => message.detail?.steps?.length || 0
+/** 离开候选编辑态后，自动折叠候选消息，避免残留的展开内容与计划消息重复出现执行计划 */
+watch(
+  () => props.editingCandidates,
+  (value) => {
+    if (value) return
+    const candidateIds = new Set(props.messages.filter(m => m.text === CANDIDATE_TEXT).map(m => m.id))
+    if (candidateIds.size) openIds.value = openIds.value.filter(id => !candidateIds.has(id))
+  },
+)
+
+const detailCount = (message) => message.detail?.steps?.length || message.detail?.candidates?.length || 0
+const detailUnit = (message) => (message.detail?.kind === 'candidates' ? '项' : '步')
 
 const prompts = [
   { icon: 'square-plus', label: '创建待办：提交季度报告' },
@@ -48,6 +60,128 @@ const prompts = [
 ]
 
 const timeLabel = (value) => formatTime(value)
+
+/* ---------- AI 回答逐字打字效果 ---------- */
+// 每条消息已显示的字符数，键为消息 id 的字符串形式
+const typedLengths = ref({})
+// 正在播放打字的消息 id -> 定时器句柄
+const typingTimers = new Map()
+const keyOf = (id) => String(id)
+
+const stopTyping = (id) => {
+  const timer = typingTimers.get(keyOf(id))
+  if (timer) {
+    clearTimeout(timer)
+    typingTimers.delete(keyOf(id))
+  }
+}
+
+const isTyping = (id) => typingTimers.has(keyOf(id))
+
+const startTyping = (message) => {
+  const id = keyOf(message.id)
+  const full = message.text?.length ?? 0
+  stopTyping(message.id)
+  if (!full) {
+    typedLengths.value = { ...typedLengths.value, [id]: 0 }
+    emit('typed', message.id)
+    return
+  }
+  typedLengths.value = { ...typedLengths.value, [id]: 0 }
+  // 总时长随文本长度自适应，限制在 350ms ~ 1400ms，避免太短无感或太长拖沓
+  const totalMs = Math.min(1400, Math.max(350, full * 22))
+  const interval = 28
+  const charsPerTick = Math.max(1, Math.round((full / totalMs) * interval))
+  let len = 0
+  const tick = () => {
+    len = Math.min(full, len + charsPerTick)
+    typedLengths.value = { ...typedLengths.value, [id]: len }
+    emit('typing', message.id)
+    if (len >= full) {
+      typingTimers.delete(id)
+      emit('typed', message.id)
+      return
+    }
+    typingTimers.set(id, setTimeout(tick, interval))
+  }
+  typingTimers.set(id, setTimeout(tick, interval))
+}
+
+// 满足条件时启动某条消息的打字：已过思考阶段、未在打字、尚未打完
+const ensureTyping = (message) => {
+  if (!message.streaming || message.thinking) return
+  if (isTyping(message.id)) return
+  const id = keyOf(message.id)
+  const full = message.text?.length ?? 0
+  if ((typedLengths.value[id] ?? 0) >= full) {
+    // 空文本或已打完：通知 store 清除流式标记，避免一直停留在未完成态
+    emit('typed', message.id)
+    return
+  }
+  startTyping(message)
+}
+
+// 消息变化时：
+// - 新出现的 AI 消息：思考阶段先占位（长度 0）不打字，思考结束后由 ensureTyping 启动；非流式直接全文
+// - 已存在的消息：思考结束 / 文本被替换时按需启动或同步
+watch(
+  () => props.messages,
+  (msgs) => {
+    const next = { ...typedLengths.value }
+    const seen = new Set()
+    let changed = false
+    msgs.forEach((message) => {
+      const id = keyOf(message.id)
+      seen.add(id)
+      const full = message.text?.length ?? 0
+      if (next[id] === undefined) {
+        if (message.role === 'ai' && message.streaming) {
+          next[id] = 0
+          changed = true
+          if (!message.thinking) ensureTyping(message)
+        } else {
+          next[id] = full
+          changed = true
+        }
+      } else if (message.streaming) {
+        ensureTyping(message)
+      } else if (next[id] !== full && !isTyping(message.id)) {
+        // 非流式消息文本被替换（如计划状态同步），直接完整显示
+        next[id] = full
+        changed = true
+      }
+    })
+    Object.keys(next).forEach((id) => {
+      if (!seen.has(id)) {
+        stopTyping(Number(id))
+        delete next[id]
+        changed = true
+      }
+    })
+    if (changed) typedLengths.value = next
+  },
+  { deep: true, immediate: true },
+)
+
+onUnmounted(() => {
+  typingTimers.forEach((timer) => clearTimeout(timer))
+  typingTimers.clear()
+})
+
+const displayText = (message) => {
+  if (message.thinking) return ''
+  const full = message.text ?? ''
+  const len = typedLengths.value[keyOf(message.id)]
+  if (len === undefined) return full
+  return full.slice(0, len)
+}
+
+const isMessageTyping = (message) => {
+  if (!message.streaming || message.thinking) return false
+  const full = message.text?.length ?? 0
+  const len = typedLengths.value[keyOf(message.id)]
+  return len !== undefined && len < full
+}
 </script>
 
 <template>
@@ -72,7 +206,11 @@ const timeLabel = (value) => formatTime(value)
           <AppIcon name="sparkles" :size="12" />
         </span>
         <div class="message__bubble">
-          <p class="message__text">{{ message.text }}</p>
+          <p v-if="message.thinking" class="message__thinking">
+            <span class="message__thinking-spinner"></span>
+            正在思考…
+          </p>
+          <p v-else class="message__text" :class="{ 'message__text--typing': isMessageTyping(message) }">{{ displayText(message) }}</p>
           <span v-if="message.at" class="message__time">{{ timeLabel(message.at) }}</span>
         </div>
       </div>
@@ -90,7 +228,7 @@ const timeLabel = (value) => formatTime(value)
             class="message__detail-icon"
             :class="{ 'message__detail-icon--open': isOpen(message) }"
           />
-          任务详情{{ detailCount(message) ? ` · ${detailCount(message)} 步` : '' }}
+          任务详情{{ detailCount(message) ? ` · ${detailCount(message)} ${detailUnit(message)}` : '' }}
         </button>
         <div v-if="isOpen(message)" class="message__detail-body">
           <slot name="detail" :message="message" />
@@ -220,6 +358,47 @@ const timeLabel = (value) => formatTime(value)
   color: var(--color-text-primary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* 思考阶段：转圈 + 文案，模拟模型推理耗时 */
+.message__thinking {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  margin: 0;
+  font-size: var(--font-size-11);
+  line-height: 1.7;
+  color: var(--color-text-secondary);
+}
+
+.message__thinking-spinner {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  border: 2px solid var(--color-border);
+  border-top-color: var(--color-brand);
+  border-radius: 50%;
+  animation: thinking-spin 0.8s linear infinite;
+}
+
+@keyframes thinking-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 打字中的 AI 回答：末尾显示闪烁光标，模拟动态生成 */
+.message__text--typing::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  background: var(--color-brand);
+  vertical-align: -2px;
+  animation: caret-blink 0.9s steps(1) infinite;
+}
+
+@keyframes caret-blink {
+  50% { opacity: 0; }
 }
 
 .message__time {

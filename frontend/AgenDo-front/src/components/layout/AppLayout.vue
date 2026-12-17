@@ -272,13 +272,12 @@ const handlePreviewToggle = async (id) => {
   if (entry && todo) entry.completion_status = todo.completion_status
 }
 
-/** 简报内勾选待办：同步工作区与日历副本，并刷新侧栏简报的勾选状态与进度 */
+/** 简报内勾选待办：同步工作区与日历副本；简报进度由 toggleTodo 内部统一刷新 */
 const handleBriefingToggleTodo = async (id) => {
   await ws.toggleTodo(id)
   const entry = cal.entries.find((item) => item.id === id)
   const todo = ws.todos.find((item) => item.id === id)
   if (entry && todo) entry.completion_status = todo.completion_status
-  await cal.loadSummary()
 }
 
 const openEntryResult = (id) => {
@@ -413,6 +412,7 @@ const closeImportModal = () => {
 
 const handleSignOut = async () => {
   if (!(await ws.logout())) return
+  ai.onLogout()
   ai.$reset()
   cal.$reset()
   await router.replace('/login')
@@ -530,7 +530,7 @@ onMounted(() => {
       :visible="importModalVisible"
       :entry="importModalEntry"
       @close="closeImportModal"
-      @saved="cal.load"
+      @saved="cal.refreshAfterMutation"
     />
 
     <AiPendingCard />

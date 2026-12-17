@@ -21,7 +21,6 @@ const items = [
     <button class="ai-entry" type="button" @click="$emit('select', 'ai')">
       <AppIcon name="sparkles" :size="18" />
       <span class="ai-entry__name">智能任务工作台</span>
-      <span class="ai-entry__dot" aria-hidden="true"></span>
       <span class="ai-entry__grip" aria-hidden="true"></span>
     </button>
 
@@ -84,13 +83,6 @@ const items = [
   flex: 1;
   font-size: var(--font-size-13);
   line-height: var(--line-height-base);
-}
-
-.ai-entry__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-full);
-  background: var(--color-ai-dot);
 }
 
 .ai-entry__grip {

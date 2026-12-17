@@ -2,9 +2,22 @@ import { defineStore } from 'pinia'
 import { request } from '@/api/http'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useCalendarStore } from '@/stores/calendar'
-import { readChat, writeChat } from './chatHistory'
+import { listSessions, readSession, writeSession, updateSessionMeta, deleteSessionRecord } from './chatHistory'
 
 const operationPath = (id) => '/operations/' + encodeURIComponent(id)
+const PLAN_TEXT = '已生成执行计划，请核对后确认。'
+const activeSessionKey = (account) => `agendo-active-session:${account}`
+// 标签页级标记：本标签页是否已为当前账号生成过「入口对话」。
+// 登录 / 新标签页 / 重开浏览器时无标记 → 新建一条空白对话；刷新时有标记 → 恢复上次会话，不丢输入
+const ENTRY_SEEDED_KEY = 'agendo-ai-entry-seeded'
+const newSessionId = () => 'sess_' + (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36))
+let verifyTimer = null
+// AI 回答「思考阶段」的定时器：消息 id -> setTimeout 句柄
+const thinkingTimers = new Map()
+const clearThinkingTimers = () => {
+  thinkingTimers.forEach((timer) => clearTimeout(timer))
+  thinkingTimers.clear()
+}
 const actions = {
   TODO_CREATE: '创建待办', TODO_UPDATE: '更新待办', TODO_DELETE: '移入待办回收箱', TODO_SET_STATE: '变更待办状态',
   CALENDAR_CREATE: '创建日程', CALENDAR_UPDATE: '更新日程', CALENDAR_DELETE: '移入日程回收箱',
@@ -103,6 +116,8 @@ export const useAiStore = defineStore('ai', {
     attachment: null, input: null, clarificationPrompt: '', questions: [],
     historyAccount: null, candidates: [], editingCandidates: false, previewIntent: null,
     undoDraft: null, taskError: '', pollVersion: 0,
+    verifyNotice: null, historyViewId: null,
+    sessions: [], activeSessionId: null,
   }),
 
   getters: { pendingCount: (state) => state.pending.length },
@@ -110,29 +125,221 @@ export const useAiStore = defineStore('ai', {
   actions: {
     async loadHistory() {
       const account = useWorkspaceStore().user?.id
-      if (!account || this.historyAccount === account) return
-      if (this.historyAccount) this.$reset()
+      if (!account) return
+      // 账号已加载且当前会话已就绪时跳过，避免覆盖内存中正在进行的对话
+      if (this.historyAccount === account && this.activeSessionId) return
+      if (this.historyAccount) { clearThinkingTimers(); this.pollVersion += 1; this.$reset() }
       this.historyAccount = account
       if (!globalThis.indexedDB) return
       try {
-        const history = await readChat(account)
-        if (this.historyAccount !== account || !history || this.messages.length) return
-        this.messages = history.messages
-        this.seq = this.messages.at(-1)?.id ?? 0
-        this.currentPlan = history.plan
+        let list = await listSessions(account)
+        if (!list.length) {
+          const now = Date.now()
+          const meta = await writeSession(account, {
+            id: newSessionId(), title: '新对话', createdAt: now, updatedAt: now, messages: [], plan: null,
+          })
+          list = [meta]
+        }
+        this.sessions = list
+        const seeded = globalThis.sessionStorage?.getItem(ENTRY_SEEDED_KEY)
+        if (!seeded) {
+          // 先找已有的空白「新对话」（标题为「新对话」且从未发送过用户消息），有则直接复用，避免重复创建
+          let reusable = null
+          for (const s of list) {
+            if (s.title !== '新对话') continue
+            const data = await readSession(s.id)
+            const hasUser = (data?.messages || []).some((m) => m.role === 'user')
+            if (!hasUser) { reusable = s; break }
+          }
+          globalThis.sessionStorage?.setItem(ENTRY_SEEDED_KEY, '1')
+          if (reusable) {
+            await this.switchSession(reusable.id)
+          } else {
+            const now = Date.now()
+            const meta = await writeSession(account, {
+              id: newSessionId(), title: '新对话', createdAt: now, updatedAt: now, messages: [], plan: null,
+            })
+            this.sessions = [meta, ...list]
+            await this.switchSession(meta.id)
+          }
+        } else {
+          // 刷新页面：恢复上次活跃会话，不打断正在进行的对话
+          const saved = localStorage.getItem(activeSessionKey(account))
+          const target = list.some((s) => s.id === saved) ? saved : list[0].id
+          await this.switchSession(target)
+        }
       } catch {
         useWorkspaceStore().showToast('此浏览器无法读取助手历史')
       }
     },
 
+    /** 登录成功后调用：清除入口标记，保证进入应用时新建一条空白对话 */
+    onLogin() {
+      globalThis.sessionStorage?.removeItem(ENTRY_SEEDED_KEY)
+    },
+
+    /** 登出时调用：清除入口标记并停止运行态，保证下次登录重新生成入口对话 */
+    onLogout() {
+      globalThis.sessionStorage?.removeItem(ENTRY_SEEDED_KEY)
+      clearThinkingTimers()
+      this.pollVersion += 1
+    },
+
     pushMessage(role, text, extra) {
-      this.messages.push({ id: ++this.seq, role, text, at: Date.now(), ...extra })
-      if (this.historyAccount && globalThis.indexedDB) {
-        const history = JSON.parse(JSON.stringify({ messages: this.messages, plan: this.currentPlan }))
-        void writeChat(this.historyAccount, history).catch(() => {
-          useWorkspaceStore().showToast('此浏览器无法保存助手历史')
-        })
+      const message = { id: ++this.seq, role, text, at: Date.now(), ...extra }
+      if (role === 'ai') {
+        // instant 为即时反馈（如选文件、错误提示），跳过思考与打字直接全文显示
+        const instant = Boolean(extra?.instant)
+        delete message.instant
+        message.streaming = !instant
+        message.thinking = !instant
+        if (message.thinking) {
+          const full = text?.length ?? 0
+          // 思考时长随回答长度自适应，700ms ~ 1800ms，模拟模型推理耗时
+          const delay = Math.min(1800, Math.max(700, 700 + full * 8))
+          thinkingTimers.set(message.id, setTimeout(() => this.beginStreaming(message.id), delay))
+        }
       }
+      this.messages.push(message)
+      this.persistChat()
+    },
+
+    /** 思考阶段结束，转入逐字输出阶段 */
+    beginStreaming(id) {
+      thinkingTimers.delete(id)
+      const idx = this.messages.findIndex(message => message.id === id)
+      if (idx < 0 || !this.messages[idx].thinking) return
+      this.messages[idx] = { ...this.messages[idx], thinking: false }
+      this.messages = [...this.messages]
+      this.persistChat()
+    },
+
+    /** 序列化对话历史时剥离运行时的播放标记，避免下次加载历史时重播思考/打字效果 */
+    persistChat() {
+      const account = this.historyAccount || useWorkspaceStore().user?.id
+      if (!account || !this.activeSessionId || !globalThis.indexedDB) return
+      const messages = this.messages.map(({ streaming, thinking, ...rest }) => rest)
+      const idx = this.sessions.findIndex((s) => s.id === this.activeSessionId)
+      const current = idx >= 0 ? this.sessions[idx] : null
+      // 会话标题取自首条用户消息（与 DeepSeek 一致），用户手动重命名后不再覆盖
+      const firstUser = this.messages.find((m) => m.role === 'user')
+      const derived = String(firstUser?.text || '').replace(/\s+/g, ' ').trim().slice(0, 24)
+      const title = current?.title && current.title !== '新对话' ? current.title : (derived || '新对话')
+      const updatedAt = Date.now()
+      if (idx >= 0) {
+        this.sessions[idx] = { ...current, title, updatedAt }
+        this.sessions = [...this.sessions].sort((a, b) => b.updatedAt - a.updatedAt)
+      }
+      void writeSession(account, {
+        id: this.activeSessionId,
+        title,
+        createdAt: current?.createdAt ?? updatedAt,
+        updatedAt,
+        messages,
+        plan: this.currentPlan,
+      }).catch(() => {
+        useWorkspaceStore().showToast('此浏览器无法保存助手历史')
+      })
+    },
+
+    /** 切换到指定会话：停掉当前运行态，加载目标会话的消息快照 */
+    async switchSession(id) {
+      if (!id || id === this.activeSessionId) return
+      const account = useWorkspaceStore().user?.id
+      clearThinkingTimers()
+      this.pollVersion += 1
+      this.thinking = false
+      this.taskLoading = false
+      try {
+        const data = (await readSession(id)) || { messages: [], plan: null }
+        this.messages = data.messages || []
+        this.seq = this.messages.at(-1)?.id ?? 0
+        // 非当前编辑态的会话一律按快照展示：剥离 plan.id，避免被当作实时计划渲染空面板
+        this.currentPlan = data.plan?.instruction ? { instruction: data.plan.instruction } : { instruction: '' }
+        this.task = { task: this.currentPlan, steps: [], operation: null }
+        this.candidates = []
+        this.editingCandidates = false
+        this.historyViewId = null
+        this.verifyNotice = null
+        this.clarificationPrompt = ''
+        this.questions = []
+        this.input = null
+        this.interactionId = null
+        this.attachment = null
+        this.draft = ''
+        this.taskError = ''
+        this.undoDraft = null
+        this.previewIntent = null
+        this.activeSessionId = id
+        if (account) localStorage.setItem(activeSessionKey(account), id)
+      } catch {
+        useWorkspaceStore().showToast('切换对话失败，请重试')
+      }
+    },
+
+    /** 新建一条空白会话并切换过去 */
+    async newSession() {
+      const account = useWorkspaceStore().user?.id
+      if (!account) return
+      this.persistChat()
+      clearThinkingTimers()
+      this.pollVersion += 1
+      this.thinking = false
+      const now = Date.now()
+      try {
+        const meta = await writeSession(account, {
+          id: newSessionId(), title: '新对话', createdAt: now, updatedAt: now, messages: [], plan: null,
+        })
+        this.sessions = [meta, ...this.sessions]
+        await this.switchSession(meta.id)
+      } catch {
+        useWorkspaceStore().showToast('新建对话失败，请重试')
+      }
+    },
+
+    /** 删除一条会话；若删除的是当前会话则自动切到下一条 */
+    async deleteSession(id) {
+      const account = useWorkspaceStore().user?.id
+      if (!account || !id) return
+      try {
+        await deleteSessionRecord(id)
+      } catch {
+        useWorkspaceStore().showToast('删除对话失败，请重试')
+        return
+      }
+      this.sessions = this.sessions.filter((s) => s.id !== id)
+      if (this.activeSessionId === id) {
+        if (this.sessions.length) await this.switchSession(this.sessions[0].id)
+        else await this.newSession()
+      }
+    },
+
+    /** 重命名会话标题 */
+    async renameSession(id, title) {
+      const account = useWorkspaceStore().user?.id
+      const text = String(title || '').trim()
+      if (!account || !id || !text) return
+      try {
+        await updateSessionMeta(id, { title: text, updatedAt: Date.now() })
+      } catch {
+        useWorkspaceStore().showToast('重命名失败，请重试')
+        return
+      }
+      const idx = this.sessions.findIndex((s) => s.id === id)
+      if (idx >= 0) {
+        this.sessions[idx] = { ...this.sessions[idx], title: text, updatedAt: Date.now() }
+        this.sessions = [...this.sessions].sort((a, b) => b.updatedAt - a.updatedAt)
+      }
+    },
+
+    /** 组件播放完打字效果后调用，清除流式标记，避免组件重挂载时重播已看过的回答 */
+    markStreamed(id) {
+      thinkingTimers.delete(id)
+      const idx = this.messages.findIndex(message => message.id === id)
+      if (idx < 0 || !this.messages[idx].streaming) return
+      this.messages[idx] = { ...this.messages[idx], streaming: false, thinking: false }
+      this.messages = [...this.messages]
+      this.persistChat()
     },
 
     pickAttachment() {
@@ -141,12 +348,13 @@ export const useAiStore = defineStore('ai', {
       input.accept = '.pdf,.docx,.png,.jpg,.jpeg'
       input.onchange = () => {
         this.attachment = input.files?.[0] ?? null
-        if (this.attachment) this.pushMessage('ai', '已选择文件：' + this.attachment.name)
+        if (this.attachment) this.pushMessage('ai', '已选择文件：' + this.attachment.name, { instant: true })
       }
       input.click()
     },
 
     async send(raw) {
+      if (!this.activeSessionId) await this.loadHistory()
       const text = (raw ?? this.draft).trim()
       if ((!text && !this.attachment) || this.thinking) return
       const prompt = text || '请分析所选文件'
@@ -193,9 +401,11 @@ export const useAiStore = defineStore('ai', {
         this.previewIntent = null
         this.undoDraft = null
         this.taskError = ''
-        this.pushMessage('ai', '已整理候选操作，可逐项核对后预览。', { detail: { kind: 'candidates' } })
+        this.pushMessage('ai', '已整理候选操作，可逐项核对后预览。', {
+          detail: { kind: 'candidates', candidates: JSON.parse(JSON.stringify(this.candidates)) },
+        })
       } catch (error) {
-        if (useWorkspaceStore().user?.id === accountId) this.pushMessage('ai', error.message)
+        if (useWorkspaceStore().user?.id === accountId) this.pushMessage('ai', error.message, { instant: true })
       } finally {
         if (useWorkspaceStore().user?.id === accountId) this.thinking = false
       }
@@ -237,32 +447,132 @@ export const useAiStore = defineStore('ai', {
         }
         this.task = taskData(result, this.currentPlan)
         this.editingCandidates = false
+        // 预览成功后把最终编辑过的候选写回历史，刷新回看时展示的是确认版而非初始版
+        this.syncCandidatesToHistory()
         this.previewIntent = null
-        this.pushMessage('ai', '已生成执行计划，请核对后确认。', {
-          detail: {
-            planId: result.id,
-            steps: JSON.parse(JSON.stringify(this.task.steps)),
-            verified: Boolean(this.task.verified),
-          },
+        // 同一计划反复修订预览时，复用已有消息就地更新详情，避免产生重复的实时计划卡片
+        this.setPlanMessageDetail(result.id, {
+          planId: result.id,
+          steps: JSON.parse(JSON.stringify(this.task.steps)),
+          verified: Boolean(this.task.verified),
         })
       })
     },
 
-    async openTask() {
-      const plan = this.currentPlan
-      this.task = plan?.id && this.task?.operation?.id === plan.id ? this.task : { task: plan, steps: [], operation: null }
-      if (!plan?.id) return
-      await this.withTaskRequest(() => this.refreshOperation(plan))
-      // 旧版对话的计划消息没有详情快照，用刷新后的当前任务数据补全最后一条
-      const lastPlan = [...this.messages].reverse()
-        .find(m => m.role === 'ai' && m.text === '已生成执行计划，请核对后确认。')
-      if (lastPlan && !lastPlan.detail && this.task?.steps?.length) {
-        lastPlan.detail = {
-          planId: plan.id,
-          steps: JSON.parse(JSON.stringify(this.task.steps)),
-          verified: Boolean(this.task.verified),
+    async openTask(planId) {
+      // 传入 planId 时按编号读取历史计划；否则读取当前计划
+      const viewingHistory = Boolean(planId && planId !== this.currentPlan?.id)
+      const plan = viewingHistory ? { id: planId } : this.currentPlan
+      // 没有可加载的计划时：打开一个空工作台让用户发起新对话，避免入口在新用户/未生成计划时完全失效
+      if (!plan?.id) {
+        if (!this.currentPlan) this.currentPlan = { instruction: '' }
+        this.historyViewId = null
+        this.verifyNotice = null
+        if (!this.task) {
+          this.task = { task: this.currentPlan, steps: [], operation: null }
+        }
+        return
+      }
+      if (viewingHistory) this.historyViewId = planId
+      else this.historyViewId = null
+      this.verifyNotice = null
+      this.task = viewingHistory || !(this.task?.operation?.id === plan.id)
+        ? { task: plan, steps: [], operation: null }
+        : this.task
+      await this.withTaskRequest(async () => {
+        const before = this.task?.operation
+          ? { phase: this.task.operation.phase, steps: this.task.steps.map(step => step.status) }
+          : null
+        const result = await request(operationPath(plan.id))
+        // 历史计划用接口返回构造只读视图；当前计划需保持 currentPlan 引用以匹配守卫
+        const viewPlan = viewingHistory
+          ? { id: plan.id, instruction: result.instruction || this.currentPlan?.instruction || '' }
+          : this.currentPlan
+        this.task = taskData(result, viewPlan)
+        const nowSteps = this.task.steps.map(step => step.status)
+        const changed = !before || before.phase !== result.phase ||
+          JSON.stringify(before.steps) !== JSON.stringify(nowSteps)
+        if (['RUNNING', 'RECONCILING'].includes(result.phase)) {
+          this.setVerifyNotice('计划仍在执行中，已刷新到最新进度', 'running')
+        } else if (changed) {
+          this.setVerifyNotice('已核对，结果有更新', 'success')
+        } else {
+          this.setVerifyNotice('已是最新结果，无变化', 'info')
+        }
+      })
+      // 仅对当前计划补全旧版对话里缺失的详情快照
+      if (!viewingHistory) {
+        const lastPlan = [...this.messages].reverse()
+          .find(m => m.role === 'ai' && m.text === PLAN_TEXT)
+        if (lastPlan && !lastPlan.detail && this.task?.steps?.length) {
+          lastPlan.detail = {
+            planId: plan.id,
+            steps: JSON.parse(JSON.stringify(this.task.steps)),
+            verified: Boolean(this.task.verified),
+          }
         }
       }
+    },
+
+    /** 把当前候选的最新快照回写到最后一条候选消息详情并落库，保证回看历史时能展开当时的候选操作 */
+    syncCandidatesToHistory() {
+      let idx = -1
+      for (let i = this.messages.length - 1; i >= 0; i -= 1) {
+        if (this.messages[i].role === 'ai' && this.messages[i].detail?.kind === 'candidates') { idx = i; break }
+      }
+      if (idx < 0 || !this.candidates?.length) return
+      const prev = this.messages[idx].detail || {}
+      this.messages[idx] = {
+        ...this.messages[idx],
+        detail: { ...prev, kind: 'candidates', candidates: JSON.parse(JSON.stringify(this.candidates)) },
+      }
+      this.messages = [...this.messages]
+      this.persistChat()
+    },
+
+    /** 把当前计划的最新步骤快照回写到对应历史消息详情并落库，保证回看历史看到的是最终结果而非预览时的冻结状态 */
+    syncPlanDetailToHistory(planId = this.currentPlan?.id) {
+      if (!planId || this.currentPlan?.id !== planId || !this.task?.steps?.length) return
+      const idx = this.messages.findIndex(m => m.role === 'ai' && m.detail?.planId === planId)
+      if (idx < 0) return
+      this.messages[idx] = {
+        ...this.messages[idx],
+        detail: {
+          planId,
+          steps: JSON.parse(JSON.stringify(this.task.steps)),
+          verified: Boolean(this.task.verified),
+        },
+      }
+      this.messages = [...this.messages]
+      this.persistChat()
+    },
+
+    /** 同一计划编号的预览消息只保留一条：已存在则就地更新详情，否则新增 */
+    setPlanMessageDetail(planId, detail) {
+      const idx = this.messages.findIndex(m => m.role === 'ai' && m.detail?.planId === planId)
+      if (idx >= 0) {
+        this.messages[idx] = { ...this.messages[idx], text: PLAN_TEXT, detail }
+        this.messages = [...this.messages]
+      } else {
+        this.pushMessage('ai', PLAN_TEXT, { detail })
+        return
+      }
+      this.persistChat()
+    },
+
+    /** 展示核对结果的瞬时反馈，4 秒后自动消失 */
+    setVerifyNotice(text, tone = 'info') {
+      this.verifyNotice = { text, tone }
+      clearTimeout(verifyTimer)
+      verifyTimer = setTimeout(() => { this.verifyNotice = null }, 4000)
+    },
+
+    /** 从历史计划视图返回当前任务 */
+    returnToCurrent() {
+      this.historyViewId = null
+      this.verifyNotice = null
+      if (this.currentPlan?.id) this.openTask()
+      else this.task = null
     },
 
     editPlan() {
@@ -283,6 +593,7 @@ export const useAiStore = defineStore('ai', {
       if (this.taskLoading) return
       this.taskLoading = true
       this.taskError = ''
+      this.verifyNotice = null
       try { await action() } catch (error) {
         this.taskError = error.message
       } finally { this.taskLoading = false }
@@ -290,7 +601,11 @@ export const useAiStore = defineStore('ai', {
 
     async refreshOperation(plan = this.currentPlan) {
       const result = await request(operationPath(plan.id))
-      if (this.currentPlan === plan && this.task) this.task = taskData(result, plan)
+      if (this.currentPlan === plan && this.task) {
+        this.task = taskData(result, plan)
+        // 执行结束后把最终步骤状态回写历史，避免回看时只停留在预览时刻的待确认状态
+        if (result.phase === 'FINISHED') this.syncPlanDetailToHistory(plan.id)
+      }
       return result
     },
 
@@ -302,7 +617,7 @@ export const useAiStore = defineStore('ai', {
           if (this.pollVersion !== run || this.currentPlan !== plan || useWorkspaceStore().user?.id !== account) return
           const result = await this.refreshOperation(plan)
           if (result.phase === 'FINISHED') {
-            await Promise.all([useWorkspaceStore().bootstrap(), useCalendarStore().load()])
+            await Promise.all([useWorkspaceStore().bootstrap(), useCalendarStore().refreshAfterMutation()])
             return
           }
           await new Promise(resolve => setTimeout(resolve, 500))
@@ -375,7 +690,7 @@ export const useAiStore = defineStore('ai', {
         this.undoDraft = null
         const latest = await this.refreshOperation()
         this.taskError = latest.undoAvailable ? '已处理此次撤销，请重新查看剩余可撤销范围。' : '撤销已处理，请查看相关条目。'
-        await Promise.all([useWorkspaceStore().bootstrap(), useCalendarStore().load()])
+        await Promise.all([useWorkspaceStore().bootstrap(), useCalendarStore().refreshAfterMutation()])
       })
     },
 
