@@ -1825,6 +1825,34 @@ paths:
           "$ref": "#/components/responses/Error409AssetInUseOrRevisionConflict"
         "422":
           "$ref": "#/components/responses/Error422ValidationFailed"
+  "/assets/{id}/preview":
+    get:
+      tags: ["文件"]
+      summary: "预览本人文件"
+      operationId: "getAssetPreview"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/PosID"
+      responses:
+        "200":
+          description: "DOCX 返回 UTF-8 HTML，其他文件返回原媒体类型和字节。"
+          content:
+            "text/html":
+              schema:
+                type: "string"
+            "*/*":
+              schema:
+                type: "string"
+                format: "binary"
+        "401":
+          description: "需要登录。"
+        "404":
+          description: "文件不存在或当前账号无权读取。"
+        "422":
+          description: "DOCX 无法转换。"
   "/assets/{id}/content":
     get:
       tags: ["文件"]

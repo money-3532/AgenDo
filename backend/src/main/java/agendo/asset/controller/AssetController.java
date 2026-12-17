@@ -1,6 +1,7 @@
 package agendo.asset.controller;
 
 import agendo.asset.service.AssetService;
+import agendo.asset.service.AssetPreviewService;
 import agendo.asset.service.AssetService.Failure;
 import agendo.common.contract.PhasePorts.SessionActor;
 import agendo.common.contract.PosId;
@@ -26,12 +27,14 @@ import java.util.UUID;
 @RequestMapping("/api/v1")
 public class AssetController {
     private final AssetService assets;
+    private final AssetPreviewService previews;
     private final UserSessionService sessions;
     private final agendo.application.usecase.asset.GuardAssetDeletion deletion;
 
-    public AssetController(AssetService assets, UserSessionService sessions,
+    public AssetController(AssetService assets, AssetPreviewService previews, UserSessionService sessions,
                            agendo.application.usecase.asset.GuardAssetDeletion deletion) {
         this.assets = assets;
+        this.previews = previews;
         this.sessions = sessions;
         this.deletion = deletion;
     }
@@ -135,6 +138,16 @@ public class AssetController {
                 .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
                 .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
                 .header("X-Content-Type-Options", "nosniff").body(content.bytes());
+    }
+
+    @GetMapping("/assets/{id}/preview")
+    ResponseEntity<byte[]> preview(HttpServletRequest request, @PathVariable String id) {
+        var preview = previews.preview(actor(request, false), pathId(id));
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(preview.mediaType()))
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.inline().filename(preview.name(), StandardCharsets.UTF_8).build().toString())
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .header("X-Content-Type-Options", "nosniff").body(preview.bytes());
     }
 
     private static PosId pathId(String value) {

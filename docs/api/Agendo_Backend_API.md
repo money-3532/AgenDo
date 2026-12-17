@@ -150,6 +150,7 @@ limit 为十进制整数 Query，1–100 条，默认 25。仅接受下列固定
 | [API-30](#api-30) | 更新文件及资料库属性 | PATCH | `/assets/{id}` | 200 | 会话 + CSRF |
 | [API-31](#api-31) | 移除文件至回收箱 | DELETE | `/assets/{id}` | 200 | 会话 + CSRF |
 | [API-32](#api-32) | 读取文件内容 | GET | `/assets/{id}/content` | 200 | 会话 |
+| [资料预览](#资料预览) | 读取文件预览 | GET | `/assets/{id}/preview` | 200 | 会话 |
 | [API-33](#api-33) | 查询文件引用 | GET | `/assets/{id}/references` | 200 | 会话 |
 | [API-34](#api-34) | 查询资料库 | GET | `/library` | 200 | 会话 |
 | [API-35](#api-35) | 查询事项关系 | GET | `/relations` | 200 | 会话 |
@@ -2180,6 +2181,10 @@ curl -i -X DELETE -b cookies.txt -H "X-CSRF-Token: $CSRF" "$BASE/assets/401?revi
 ### API-32 读取文件内容
 
 **GET /assets/{id}/content** · v1 · 设计中 · 普通用户，仅本人资源
+
+<a id="资料预览"></a>
+
+**资料预览**使用 `GET /assets/{id}/preview`，沿用文件内容读取的会话与归属检查。DOCX 返回 UTF-8 HTML，图片和 PDF 返回原始内容。预览响应禁止共享缓存。
 
 **请求参数**
 
