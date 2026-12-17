@@ -26,6 +26,10 @@ public class RecycleService {
         this.calendar = calendar;
     }
 
+    public Page<RecycleItem> list(SessionActor actor, ResourceType type, int limit, String cursor) {
+        return owner(type).list(actor, new ListFilter(List.of(type), limit, cursor));
+    }
+
     public boolean canRestoreOriginal(SessionActor actor, Ref target, PosId revision) {
         try {
             if (target.type() == ResourceType.NOTE) return notes.matchesRecycled(actor, target.id(), revision);

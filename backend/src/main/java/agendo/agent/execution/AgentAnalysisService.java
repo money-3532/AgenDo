@@ -39,12 +39,23 @@ public class AgentAnalysisService implements AgentAnalysisApi {
         if (model == null) throw new IllegalStateException("模型服务暂不可用");
         var tools = catalog.forActor(actor);
         var search = new SearchObservation();
-        var result = model.analyze(new StructuredModelClient.Input(prompt.strip(), source, recentResults), query -> {
-            var hits = tools.searchOwned(query);
-            search.performed = true;
-            search.found |= !hits.isEmpty();
-            if (hits.size() > 1) search.matches.add(hits);
-            return hits;
+        var result = model.analyze(new StructuredModelClient.Input(prompt.strip(), source, recentResults), new StructuredModelClient.ReadTools() {
+            public List<SearchHit> searchOwned(String query) {
+                var hits = tools.searchOwned(query);
+                search.performed = true;
+                search.found |= !hits.isEmpty();
+                if (hits.size() > 1) search.matches.add(hits);
+                return hits;
+            }
+
+            public StructuredModelClient.ModuleResult browse(String module, String title, boolean readBody,
+                                                             int matchIndex, String cursor) {
+                return catalog.browse(actor, module, title, readBody, matchIndex, cursor);
+            }
+
+            public Page<SearchHit> searchByDate(String kind, java.time.LocalDate from, java.time.LocalDate to) {
+                return catalog.searchByDate(actor, kind, from, to);
+            }
         });
         if (result == null || result.kind() == null) throw new IllegalStateException("模型没有返回分析结果");
         return switch (result.kind()) {

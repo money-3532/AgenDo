@@ -150,7 +150,12 @@ public final class PhasePorts {
     }
     public record SearchHit(Ref ref, String title, String summary,
                             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-                            PosId occurrenceNo) {}
+                            PosId occurrenceNo,
+                            @com.fasterxml.jackson.annotation.JsonIgnore Object details) {
+        public SearchHit(Ref ref, String title, String summary, PosId occurrenceNo) {
+            this(ref, title, summary, occurrenceNo, null);
+        }
+    }
     public record RecycleItem(String id, Ref target, PosId revision, String title, Instant deletedAt,
                               @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
                               String scope,
