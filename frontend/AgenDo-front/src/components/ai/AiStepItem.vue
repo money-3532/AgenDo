@@ -2,7 +2,10 @@
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { refKey } from '@/api'
 
-const props = defineProps({ step: { type: Object, required: true } })
+const props = defineProps({
+  step: { type: Object, required: true },
+  highlighted: { type: Boolean, default: false },
+})
 defineEmits(['open-entry'])
 
 const stepState = () => {
@@ -28,13 +31,14 @@ const targetKey = () => (props.step.output?.target ? refKey(props.step.output.ta
 </script>
 
 <template>
-  <article class="step" :class="`step--${stepState()}`">
+  <article class="step" :class="[`step--${stepState()}`, { 'step--highlight': highlighted }]">
     <header class="step__head">
       <span class="step__icon">
         <AppIcon :name="iconOf(stepState())" :size="11" :stroke-width="2.4" />
       </span>
       <span class="step__name">{{ step.operation }}</span>
       <span class="step__state">{{ step.statusLabel }}</span>
+      <span v-if="highlighted" class="step__updated">结果已更新</span>
     </header>
 
     <p v-if="step.tool" class="step__tool">调用工具：{{ step.tool }}</p>

@@ -100,13 +100,14 @@ function selectFile(event) {
 }
 function upload() {
   return run(async () => {
-    const asset = await saveFile(intent, true)
+    await saveFile(intent, true)
     intent = undefined
     hasFile.value = false
     fileName.value = ''
     fileInput.value.value = ''
     await load()
-    openDetail(asset.id)
+    // 保存成功后不再自动打开文件详情，仅提示已保存
+    ws.showToast('已保存')
   })
 }
 function saveMetadata() {

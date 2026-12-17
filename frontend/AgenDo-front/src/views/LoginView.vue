@@ -100,10 +100,8 @@ const submit = async () => {
       </div>
 
       <div class="hero__content">
-        <h1 class="hero__slogan">让团队协作<br />更简单、更高效</h1>
-        <p class="hero__desc">一站式项目管理与团队协作平台，帮助 20000+ 企业提升交付效率。</p>
+        <h1 class="hero__slogan">AI 加持<br />让每一天<br />更加井然有序</h1>
       </div>
-
     </section>
 
     <section class="login__panel">
@@ -132,7 +130,12 @@ const submit = async () => {
           <label class="field">
             <span class="field__label">登录方式</span>
             <span class="field__select">
-              <SelectField v-model="method" :options="methodOptions" block @change="identifier = ''" />
+              <SelectField
+                v-model="method"
+                :options="methodOptions"
+                block
+                @change="identifier = ''"
+              />
             </span>
           </label>
           <label class="field">

@@ -274,9 +274,9 @@ watch(
                 v-if="message.detail.planId"
                 class="ai-detail-verify"
                 type="button"
-                :disabled="loading"
+                :disabled="loading || ai.taskLoading"
                 @click="ai.openTask(message.detail.planId)"
-              >核对结果</button>
+              >刷新结果</button>
             </template>
             <p v-else class="ai-detail-empty">该任务来自旧版对话记录，未保存可展开的步骤详情。</p>
           </template>
@@ -364,6 +364,29 @@ watch(
 
 .ai-drawer .step--skipped {
   opacity: 0.7;
+}
+
+/* 手动「刷新结果」后状态发生变更的步骤：品牌色描边 + 呼吸脉冲，5 秒后由 store 清除高亮 */
+.ai-drawer .step--highlight {
+  border-color: var(--color-brand);
+  background: var(--color-bg-active);
+  box-shadow: 0 0 0 1px var(--color-brand);
+  animation: step-highlight-pulse 1.8s ease-in-out;
+}
+
+@keyframes step-highlight-pulse {
+  0% { box-shadow: 0 0 0 1px var(--color-brand); }
+  50% { box-shadow: 0 0 0 3px var(--color-brand); }
+  100% { box-shadow: 0 0 0 1px var(--color-brand); }
+}
+
+.ai-drawer .step__updated {
+  padding: 1px var(--space-6);
+  border-radius: var(--radius-full);
+  background: var(--color-tag-blue-bg);
+  font-size: var(--font-size-9);
+  color: var(--color-tag-blue-text);
+  white-space: nowrap;
 }
 
 .ai-drawer .step__head {
@@ -715,7 +738,7 @@ watch(
   color: var(--color-danger-text);
 }
 
-/* 核对结果的瞬时反馈条：吸顶保证滚动到下方点击时也可见 */
+/* 刷新结果的瞬时反馈条：吸顶保证滚动到下方点击时也可见 */
 .ai-notice {
   position: sticky;
   top: 0;
@@ -745,7 +768,7 @@ watch(
   color: var(--color-tag-blue-text);
 }
 
-/* 历史计划快照下的「核对结果」按钮 */
+/* 历史计划快照下的「刷新结果」按钮 */
 .ai-detail-verify {
   align-self: flex-start;
   height: 26px;

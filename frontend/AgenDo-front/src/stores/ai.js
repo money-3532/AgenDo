@@ -12,6 +12,8 @@ const activeSessionKey = (account) => `agendo-active-session:${account}`
 const ENTRY_SEEDED_KEY = 'agendo-ai-entry-seeded'
 const newSessionId = () => 'sess_' + (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36))
 let verifyTimer = null
+// 手动刷新后变更步骤的高亮定时器：与 verifyNotice 解耦，独立控制消退
+let highlightTimer = null
 // 会话切换 / 并发加载的竞态令牌：仅最后一次操作生效，避免乱序覆盖或重复建会话
 let switchToken = 0
 let loadHistoryPromise = null
@@ -19,6 +21,9 @@ let loadHistoryPromise = null
 const NEW_SESSION_COOLDOWN_MS = 500
 const clearVerifyTimer = () => {
   if (verifyTimer) { clearTimeout(verifyTimer); verifyTimer = null }
+}
+const clearHighlightTimer = () => {
+  if (highlightTimer) { clearTimeout(highlightTimer); highlightTimer = null }
 }
 // AI 回答「思考阶段」的定时器：消息 id -> setTimeout 句柄
 const thinkingTimers = new Map()
@@ -124,7 +129,7 @@ export const useAiStore = defineStore('ai', {
     attachment: null, input: null, clarificationPrompt: '', questions: [],
     historyAccount: null, candidates: [], editingCandidates: false, previewIntent: null,
     undoDraft: null, taskError: '', pollVersion: 0,
-    verifyNotice: null, historyViewId: null,
+    verifyNotice: null, historyViewId: null, highlightedStepIds: [],
     sessions: [], activeSessionId: null,
     // 新建会话的进行中标志与冷却截止时间：随 store 实例隔离，避免跨调用泄漏
     _newSessionRunning: false, _newSessionCooldownUntil: 0,
@@ -149,7 +154,7 @@ export const useAiStore = defineStore('ai', {
     async _loadHistory(account) {
       // 账号已加载且当前会话已就绪时跳过，避免覆盖内存中正在进行的对话
       if (this.historyAccount === account && this.activeSessionId) return
-      if (this.historyAccount) { clearThinkingTimers(); clearVerifyTimer(); this.pollVersion += 1; this.$reset() }
+      if (this.historyAccount) { clearThinkingTimers(); clearVerifyTimer(); clearHighlightTimer(); this.pollVersion += 1; this.$reset() }
       this.historyAccount = account
       if (!globalThis.indexedDB) return
       try {
@@ -204,6 +209,8 @@ export const useAiStore = defineStore('ai', {
       globalThis.sessionStorage?.removeItem(ENTRY_SEEDED_KEY)
       clearThinkingTimers()
       clearVerifyTimer()
+      clearHighlightTimer()
+      this.highlightedStepIds = []
       this.pollVersion += 1
     },
 
@@ -240,7 +247,7 @@ export const useAiStore = defineStore('ai', {
     persistChat() {
       const account = this.historyAccount || useWorkspaceStore().user?.id
       if (!account || !this.activeSessionId || !globalThis.indexedDB) return
-      const messages = this.messages.map(({ streaming, thinking, ...rest }) => rest)
+      const messages = this.messages.map(({ streaming: _streaming, thinking: _thinking, ...rest }) => rest)
       const idx = this.sessions.findIndex((s) => s.id === this.activeSessionId)
       const current = idx >= 0 ? this.sessions[idx] : null
       // 会话标题取自首条用户消息（与 DeepSeek 一致），用户手动重命名后不再覆盖
@@ -273,6 +280,7 @@ export const useAiStore = defineStore('ai', {
       const token = ++switchToken
       clearThinkingTimers()
       clearVerifyTimer()
+      clearHighlightTimer()
       this.pollVersion += 1
       this.thinking = false
       this.taskLoading = false
@@ -288,6 +296,7 @@ export const useAiStore = defineStore('ai', {
         this.editingCandidates = false
         this.historyViewId = null
         this.verifyNotice = null
+        this.highlightedStepIds = []
         this.clarificationPrompt = ''
         this.questions = Array.isArray(data.questions) ? data.questions : []
         this.input = null
@@ -513,6 +522,8 @@ export const useAiStore = defineStore('ai', {
         if (!this.currentPlan) this.currentPlan = { instruction: '' }
         this.historyViewId = null
         this.verifyNotice = null
+        clearHighlightTimer()
+        this.highlightedStepIds = []
         if (!this.task) {
           this.task = { task: this.currentPlan, steps: [], operation: null }
         }
@@ -521,12 +532,14 @@ export const useAiStore = defineStore('ai', {
       if (viewingHistory) this.historyViewId = planId
       else this.historyViewId = null
       this.verifyNotice = null
+      clearHighlightTimer()
+      this.highlightedStepIds = []
       this.task = viewingHistory || !(this.task?.operation?.id === plan.id)
         ? { task: plan, steps: [], operation: null }
         : this.task
       await this.withTaskRequest(async () => {
         const before = this.task?.operation
-          ? { phase: this.task.operation.phase, steps: this.task.steps.map(step => step.status) }
+          ? { phase: this.task.operation.phase, statuses: new Map(this.task.steps.map(step => [step.id, step.status])) }
           : null
         const result = await request(operationPath(plan.id))
         // 历史计划用接口返回构造只读视图；当前计划需保持 currentPlan 引用以匹配守卫
@@ -536,11 +549,16 @@ export const useAiStore = defineStore('ai', {
         this.task = taskData(result, viewPlan)
         const nowSteps = this.task.steps.map(step => step.status)
         const changed = !before || before.phase !== result.phase ||
-          JSON.stringify(before.steps) !== JSON.stringify(nowSteps)
+          JSON.stringify([...before.statuses.values()]) !== JSON.stringify(nowSteps)
+        // 仅当前任务的手动刷新做步骤级高亮：历史视图是跨计划对比，before 已被重置为空，高亮会误判
+        const changedIds = (!viewingHistory && before)
+          ? this.task.steps.filter(step => before.statuses.get(step.id) !== step.status).map(step => step.id)
+          : []
+        this.setHighlightedSteps(changedIds)
         if (['RUNNING', 'RECONCILING'].includes(result.phase)) {
           this.setVerifyNotice('计划仍在执行中，已刷新到最新进度', 'running')
         } else if (changed) {
-          this.setVerifyNotice('已核对，结果有更新', 'success')
+          this.setVerifyNotice(changedIds.length ? `已刷新，${changedIds.length} 个步骤结果有更新` : '已刷新，结果有更新', 'success')
         } else {
           this.setVerifyNotice('已是最新结果，无变化', 'info')
         }
@@ -605,17 +623,28 @@ export const useAiStore = defineStore('ai', {
       this.persistChat()
     },
 
-    /** 展示核对结果的瞬时反馈，4 秒后自动消失 */
+    /** 展示刷新结果的瞬时反馈，4 秒后自动消失 */
     setVerifyNotice(text, tone = 'info') {
       this.verifyNotice = { text, tone }
       clearVerifyTimer()
       verifyTimer = setTimeout(() => { this.verifyNotice = null }, 4000)
     },
 
+    /** 手动刷新后高亮发生状态变更的步骤，5 秒后自动消退 */
+    setHighlightedSteps(ids) {
+      clearHighlightTimer()
+      this.highlightedStepIds = ids.length ? [...ids] : []
+      if (ids.length) {
+        highlightTimer = setTimeout(() => { this.highlightedStepIds = [] }, 5000)
+      }
+    },
+
     /** 从历史计划视图返回当前任务 */
     returnToCurrent() {
       this.historyViewId = null
       this.verifyNotice = null
+      clearHighlightTimer()
+      this.highlightedStepIds = []
       if (this.currentPlan?.id) this.openTask()
       else this.task = null
     },
@@ -632,13 +661,20 @@ export const useAiStore = defineStore('ai', {
       this.editingCandidates = true
     },
 
-    closeTask() { this.task = null; this.undoDraft = null },
+    closeTask() {
+      this.task = null
+      this.undoDraft = null
+      clearHighlightTimer()
+      this.highlightedStepIds = []
+    },
 
     async withTaskRequest(action) {
       if (this.taskLoading) return
       this.taskLoading = true
       this.taskError = ''
       this.verifyNotice = null
+      clearHighlightTimer()
+      this.highlightedStepIds = []
       try { await action() } catch (error) {
         this.taskError = error.message
       } finally { this.taskLoading = false }
