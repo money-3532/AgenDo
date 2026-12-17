@@ -12,6 +12,14 @@ const activeSessionKey = (account) => `agendo-active-session:${account}`
 const ENTRY_SEEDED_KEY = 'agendo-ai-entry-seeded'
 const newSessionId = () => 'sess_' + (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36))
 let verifyTimer = null
+// 会话切换 / 并发加载的竞态令牌：仅最后一次操作生效，避免乱序覆盖或重复建会话
+let switchToken = 0
+let loadHistoryPromise = null
+// 新建会话完成后的短暂冷却：挡住「第一次已落库、第二次紧接着点」的快速连点产生重复空白会话
+const NEW_SESSION_COOLDOWN_MS = 500
+const clearVerifyTimer = () => {
+  if (verifyTimer) { clearTimeout(verifyTimer); verifyTimer = null }
+}
 // AI 回答「思考阶段」的定时器：消息 id -> setTimeout 句柄
 const thinkingTimers = new Map()
 const clearThinkingTimers = () => {
@@ -118,6 +126,8 @@ export const useAiStore = defineStore('ai', {
     undoDraft: null, taskError: '', pollVersion: 0,
     verifyNotice: null, historyViewId: null,
     sessions: [], activeSessionId: null,
+    // 新建会话的进行中标志与冷却截止时间：随 store 实例隔离，避免跨调用泄漏
+    _newSessionRunning: false, _newSessionCooldownUntil: 0,
   }),
 
   getters: { pendingCount: (state) => state.pending.length },
@@ -126,9 +136,20 @@ export const useAiStore = defineStore('ai', {
     async loadHistory() {
       const account = useWorkspaceStore().user?.id
       if (!account) return
+      // 合并并发调用：防止短时间内多次触发重复创建空白会话
+      if (loadHistoryPromise) return loadHistoryPromise
+      loadHistoryPromise = this._loadHistory(account)
+      try {
+        return await loadHistoryPromise
+      } finally {
+        loadHistoryPromise = null
+      }
+    },
+
+    async _loadHistory(account) {
       // 账号已加载且当前会话已就绪时跳过，避免覆盖内存中正在进行的对话
       if (this.historyAccount === account && this.activeSessionId) return
-      if (this.historyAccount) { clearThinkingTimers(); this.pollVersion += 1; this.$reset() }
+      if (this.historyAccount) { clearThinkingTimers(); clearVerifyTimer(); this.pollVersion += 1; this.$reset() }
       this.historyAccount = account
       if (!globalThis.indexedDB) return
       try {
@@ -182,6 +203,7 @@ export const useAiStore = defineStore('ai', {
     onLogout() {
       globalThis.sessionStorage?.removeItem(ENTRY_SEEDED_KEY)
       clearThinkingTimers()
+      clearVerifyTimer()
       this.pollVersion += 1
     },
 
@@ -237,6 +259,7 @@ export const useAiStore = defineStore('ai', {
         updatedAt,
         messages,
         plan: this.currentPlan,
+        questions: this.questions,
       }).catch(() => {
         useWorkspaceStore().showToast('此浏览器无法保存助手历史')
       })
@@ -246,12 +269,16 @@ export const useAiStore = defineStore('ai', {
     async switchSession(id) {
       if (!id || id === this.activeSessionId) return
       const account = useWorkspaceStore().user?.id
+      // 竞态令牌：快速连点多条会话时，仅最后一次读取结果生效，防止旧会话快照覆盖新会话
+      const token = ++switchToken
       clearThinkingTimers()
+      clearVerifyTimer()
       this.pollVersion += 1
       this.thinking = false
       this.taskLoading = false
       try {
         const data = (await readSession(id)) || { messages: [], plan: null }
+        if (token !== switchToken) return
         this.messages = data.messages || []
         this.seq = this.messages.at(-1)?.id ?? 0
         // 非当前编辑态的会话一律按快照展示：剥离 plan.id，避免被当作实时计划渲染空面板
@@ -262,7 +289,7 @@ export const useAiStore = defineStore('ai', {
         this.historyViewId = null
         this.verifyNotice = null
         this.clarificationPrompt = ''
-        this.questions = []
+        this.questions = Array.isArray(data.questions) ? data.questions : []
         this.input = null
         this.interactionId = null
         this.attachment = null
@@ -279,6 +306,18 @@ export const useAiStore = defineStore('ai', {
 
     /** 新建一条空白会话并切换过去 */
     async newSession() {
+      // 防止快速连点产生多条空白会话：进行中拦截 + 完成后短暂冷却
+      if (this._newSessionRunning || Date.now() < this._newSessionCooldownUntil) return
+      this._newSessionRunning = true
+      this._newSessionCooldownUntil = Date.now() + NEW_SESSION_COOLDOWN_MS
+      try {
+        return await this._newSession()
+      } finally {
+        this._newSessionRunning = false
+      }
+    },
+
+    async _newSession() {
       const account = useWorkspaceStore().user?.id
       if (!account) return
       this.persistChat()
@@ -309,6 +348,8 @@ export const useAiStore = defineStore('ai', {
       }
       this.sessions = this.sessions.filter((s) => s.id !== id)
       if (this.activeSessionId === id) {
+        // 先解绑当前会话，避免后续 newSession 内的 persistChat 把刚删除的会话写回库（死回复活）
+        this.activeSessionId = null
         if (this.sessions.length) await this.switchSession(this.sessions[0].id)
         else await this.newSession()
       }
@@ -387,10 +428,14 @@ export const useAiStore = defineStore('ai', {
         this.clarificationPrompt = ''
         this.questions = []
         this.input = null
+        if (analysis.kind === 'ANSWER') {
+          this.pushMessage('ai', analysis.analysisText || analysis.message || '已收到。')
+          return
+        }
         const candidates = prepareCandidates(analysis.candidates ?? [])
         if (analysis.kind === 'NO_ACTION' || !candidates.length) {
           this.pushMessage('ai', analysis.kind === 'NO_ACTION'
-            ? '没有识别到可执行的操作，可以换一种说法再试。'
+            ? analysis.message || '没有识别到可执行的操作，可以换一种说法再试。'
             : '没有可执行的候选操作。')
           return
         }
@@ -563,7 +608,7 @@ export const useAiStore = defineStore('ai', {
     /** 展示核对结果的瞬时反馈，4 秒后自动消失 */
     setVerifyNotice(text, tone = 'info') {
       this.verifyNotice = { text, tone }
-      clearTimeout(verifyTimer)
+      clearVerifyTimer()
       verifyTimer = setTimeout(() => { this.verifyNotice = null }, 4000)
     },
 

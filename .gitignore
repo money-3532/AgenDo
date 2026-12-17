@@ -31,3 +31,6 @@ start-local.ps1
 .DS_Store
 .vscode/
 .idea/
+# IDE 配置目录与临时文件，禁止提交
+.trae/
+preview_dump.html
