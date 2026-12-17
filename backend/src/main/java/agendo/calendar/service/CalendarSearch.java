@@ -38,7 +38,7 @@ public class CalendarSearch implements OwnedSearch {
         var rows = type == ResourceType.CALENDAR_SERIES ? series(actor, filter, after) : ordinary(actor, filter, after);
         var visible = rows.subList(0, Math.min(rows.size(), filter.limit()));
         return new Page<>(visible.stream().map(event -> new SearchHit(new Ref(type, Position.of(event).id()),
-                event.title(), event.description(), event.occurrenceNo())).toList(), rows.size() > filter.limit()
+                event.title(), event.description(), event.occurrenceNo(), event)).toList(), rows.size() > filter.limit()
                 ? Position.of(visible.get(visible.size() - 1)).encodeIn(scope) : null);
     }
 

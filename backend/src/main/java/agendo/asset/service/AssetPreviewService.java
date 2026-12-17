@@ -76,6 +76,8 @@ public class AssetPreviewService {
             // （Windows 中文环境为 GBK）构造 Writer，写出的 HTML 是 GBK 字节，但响应头标
             // charset=UTF-8，浏览器按 UTF-8 解析即乱码。这里强制 UTF-8 写出。
             try (var writer = new OutputStreamWriter(out, StandardCharsets.UTF_8)) {
+                writer.write("<meta http-equiv=\"Content-Security-Policy\" "
+                        + "content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">");
                 // Writer 重载定义在具体类 XHTMLConverter 上（接口 IXWPFConverter 只暴露 OutputStream 重载），需强转
                 ((XHTMLConverter) XHTMLConverter.getInstance()).convert(document, writer, options);
             }
@@ -94,7 +96,7 @@ public class AssetPreviewService {
 
     static UUID previewKey(PosId id) {
         // v2：旧版用 JVM 默认字符集（GBK）写出，缓存里是错误编码的字节；升版号让旧缓存失效，强制重新转换
-        return UUID.nameUUIDFromBytes(("asset-preview-v2:" + id.decimal()).getBytes(StandardCharsets.UTF_8));
+        return UUID.nameUUIDFromBytes(("asset-preview-v3:" + id.decimal()).getBytes(StandardCharsets.UTF_8));
     }
 
     public record Preview(String mediaType, String name, byte[] bytes) {}

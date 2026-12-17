@@ -292,7 +292,7 @@ public class TodoService implements TodoModuleApi, ReminderEligibility {
             var description = todo.description();
             var summary = description == null ? null : description.substring(0,
                     description.offsetByCodePoints(0, Math.min(160, description.codePointCount(0, description.length()))));
-            return new SearchHit(new Ref(ResourceType.TODO, todo.id()), todo.title(), summary, null);
+            return new SearchHit(new Ref(ResourceType.TODO, todo.id()), todo.title(), summary, null, todo);
         }).toList();
         return new Page<>(hits, page.nextCursor());
     }

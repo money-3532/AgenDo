@@ -32,14 +32,17 @@ public class AnalyzeInputController {
     private final ObjectProvider<StagedAssetReader> staged;
     private final ObjectProvider<SavedAssetReader> saved;
     private final DocumentExtractor extractor;
+    private final agendo.operation.governance.service.OperationPlanService operations;
 
     public AnalyzeInputController(BrowserRequest browser, ObjectProvider<AgentAnalysisApi> analysis,
                                   ObjectProvider<StagedAssetReader> staged, ObjectProvider<SavedAssetReader> saved,
-                                  ObjectProvider<DocumentExtractor.OcrEngine> ocr) {
+                                  ObjectProvider<DocumentExtractor.OcrEngine> ocr,
+                                  agendo.operation.governance.service.OperationPlanService operations) {
         this.browser = browser;
         this.analysis = analysis;
         this.staged = staged;
         this.saved = saved;
+        this.operations = operations;
         this.extractor = new DocumentExtractor(ocr.getIfAvailable(() -> (image, time) -> {
             throw new IllegalStateException("OCR is unavailable");
         }));
@@ -54,7 +57,7 @@ public class AnalyzeInputController {
         }
 
         try (var scope = org.slf4j.MDC.putCloseable("requestId", UUID.randomUUID().toString())) {
-            if (!body.isObject() || !Set.of("interactionId", "prompt", "input").containsAll(body.propertyNames())
+            if (!body.isObject() || !Set.of("interactionId", "prompt", "input", "previousOperationId").containsAll(body.propertyNames())
                     || !request.getParameterMap().isEmpty()) return invalid();
             var interaction = uuid(body.path("interactionId"));
             var prompt = text(body.path("prompt"));
@@ -64,18 +67,34 @@ public class AnalyzeInputController {
             if (provider == null) return unavailable();
             agendo.common.contract.PhasePorts.Analysis result;
             try {
-                result = provider.analyze(actor, prompt, source);
+                var recentResults = body.has("previousOperationId")
+                        ? operations.confirmedResults(actor, uuid(body.path("previousOperationId"))) : List.<agendo.common.contract.PhasePorts.ConfirmedResult>of();
+                result = provider.analyze(actor, prompt, source, recentResults);
+            } catch (agendo.operation.governance.service.OperationPlanService.Problem failure) {
+                return error(failure.status(), failure.code(), failure.getMessage());
+            } catch (agendo.agent.execution.StructuredModelClient.Unavailable failure) {
+                return error(503, "DEPENDENCY_UNAVAILABLE", failure.getMessage());
             } catch (IllegalStateException failure) {
                 return unavailable();
             }
             if (result == null || result.candidates() == null || !result.candidates().isArray()
-                    || !Set.of("NO_ACTION", "CANDIDATES", "CLARIFICATION").contains(result.kind())) {
+                    || !Set.of("ANSWER", "NO_ACTION", "CANDIDATES", "CLARIFICATION").contains(result.kind())) {
                 return unavailable();
             }
             var questions = "CLARIFICATION".equals(result.kind()) && result.message() != null
                     && !result.message().isBlank() ? List.of(Map.of("id", "q1", "text", result.message())) : List.of();
-            return ResponseEntity.ok().header("Cache-Control", "no-store")
-                    .body(Map.of("kind", result.kind(), "candidates", result.candidates(), "questions", questions));
+            var bodyResult = new java.util.LinkedHashMap<String, Object>();
+            bodyResult.put("kind", result.kind());
+            bodyResult.put("candidates", result.candidates());
+            bodyResult.put("questions", questions);
+            if ("NO_ACTION".equals(result.kind()) && result.message() != null) {
+                bodyResult.put("message", result.message());
+            }
+            if (("ANSWER".equals(result.kind()) || "CANDIDATES".equals(result.kind()))
+                    && result.message() != null && !result.message().isBlank()) {
+                bodyResult.put("analysisText", result.message());
+            }
+            return ResponseEntity.ok().header("Cache-Control", "no-store").body(bodyResult);
         } catch (MissingUpload missing) {
             return error(409, "UPLOAD_EXPIRED", "临时文件已失效，请重新上传");
         } catch (NoSuchElementException missing) {

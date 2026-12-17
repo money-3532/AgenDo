@@ -23,10 +23,14 @@ public record Todo(Deadline deadline) {
             var type = input.path("type").asString("");
             var date = input.path("date").asString("");
             var time = input.path("time").asString("");
+            String reason = "截止日期缺失或不完整，请提供年月日，例如2026-12-27。";
             try {
                 if (date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
+                    reason = "截止日期不存在或年份小于1000，请核对年月日，例如2026-12-27。";
                     var parsedDate = LocalDate.parse(date);
                     if (parsedDate.getYear() >= 1000) {
+                        reason = type.equals("DATETIME") ? "截止时刻缺失或超出范围，请用00:00到23:59之间的时间，例如14:30。" :
+                                "截止时间的类型和内容不匹配，请只填日期或同时提供日期和时刻，例如2026-12-27 14:30。";
                         if (type.equals("DATE") && input.size() == 2) return new Deadline(parsedDate, null);
                         if (type.equals("DATETIME") && input.size() == 3 && time.matches("[0-9]{2}:[0-9]{2}(:[0-9]{2})?")) {
                             return new Deadline(parsedDate, LocalTime.parse(time));
@@ -34,9 +38,9 @@ public record Todo(Deadline deadline) {
                     }
                 }
             } catch (DateTimeParseException ignored) {
-                // Report date and time parsing failures using the same public validation error.
+                // Keep the reason for the component being parsed.
             }
-            throw new Failure(400, "INVALID_REQUEST", "待办截止时间无效");
+            throw new Failure(400, "INVALID_REQUEST", reason);
         }
 
         public JsonNode toJson() {

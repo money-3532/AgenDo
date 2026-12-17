@@ -149,6 +149,20 @@ class AssetStorageTest {
     }
 
     @Test
+    void acceptsMoreThanFiveTemporaryAttachmentsWithinTheByteLimit() throws Exception {
+        try (var app = PhaseTestContext.emptyMySql().start("--spring.profiles.active=local",
+                "--agendo.demo.password=" + PASSWORD, "--agendo.files.root=" + files)) {
+            var session = login(new PhaseHttp(app));
+            int port = ((WebServerApplicationContext) app).getWebServer().getPort();
+            String api = "http://127.0.0.1:" + port + "/api/v1";
+            for (int i = 0; i < 6; i++) {
+                var uploaded = uploadFile(api, session, "test.png", "image/png", FILE);
+                assertEquals(201, uploaded.statusCode(), uploaded.body());
+            }
+        }
+    }
+
+    @Test
     void onlyTheUploaderCanReleaseTemporaryFiles() throws Exception {
         try (var app = PhaseTestContext.emptyMySql().start("--spring.profiles.active=local",
                 "--agendo.demo.password=" + PASSWORD, "--agendo.files.root=" + files)) {

@@ -48,6 +48,24 @@ public class CalendarService implements CalendarModuleApi, ReferenceOwner {
         this.recurrence = recurrence;
     }
 
+    public static void validateAgentCreate(JsonNode input) {
+        if (input.has("links") || input.has("newAssets")) throw CalendarEvent.invalid("请把关联和新附件作为独立步骤");
+        boolean hasStart = input.hasNonNull("startTime");
+        boolean hasEnd = input.hasNonNull("endTime");
+        if (input.path("allDay").asBoolean(false) && (hasStart || hasEnd)) {
+            throw CalendarEvent.invalid("草稿同时设置了全天和具体时间，请确认日程应该使用哪一种。");
+        }
+        if (hasStart != hasEnd || (input.path("allDay").isBoolean()
+                && !input.path("allDay").asBoolean() && !hasStart)) {
+            throw CalendarEvent.invalid("这个定时日程缺少" + (hasStart ? "结束时间" : hasEnd ? "开始时间" : "开始和结束时间")
+                    + "，请补充同一天的起止时间，例如09:00到10:00。如果只有截止时间，可以改建待办。");
+        }
+        var event = CalendarEvent.parse(input, null);
+        CalendarReminderPlan.trigger(event);
+        var rule = input.path("recurrence");
+        if (!rule.isMissingNode() && !rule.isNull()) RecurrenceService.Rule.parse(rule, event.date());
+    }
+
     @Override
     @Transactional
     public Event create(SessionActor actor, CreateEventRequest command) {

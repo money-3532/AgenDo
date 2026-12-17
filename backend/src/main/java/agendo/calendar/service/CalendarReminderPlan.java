@@ -38,7 +38,7 @@ final class CalendarReminderPlan {
                 var start = event.date().atTime(event.startTime());
                 yield (minutes ? start.minusMinutes(value) : start.minusDays(value)).toInstant(BUSINESS_ZONE);
             }
-            default -> throw CalendarEvent.invalid("提醒设置无效");
+            default -> throw CalendarEvent.invalid("未识别提醒方式，请选择不提醒、提前提醒或全天定时提醒。");
         };
     }
 
@@ -48,11 +48,11 @@ final class CalendarReminderPlan {
 
     private static int integer(JsonNode value, Set<Integer> values) {
         int parsed = value.asInt(Integer.MIN_VALUE);
-        if (!value.isIntegralNumber() || !values.contains(parsed)) throw CalendarEvent.invalid("提醒设置无效");
+        if (!value.isIntegralNumber() || !values.contains(parsed)) throw CalendarEvent.invalid("提醒提前量不支持，请从这些数值中选择" + values + (values.size() > 2 ? "分钟。" : "天。"));
         return parsed;
     }
 
     private static Failure incompatible() {
-        return new Failure(422, "VALIDATION_FAILED", "提醒方式与日程类型不匹配");
+        return new Failure(422, "VALIDATION_FAILED", "全天日程可在当天或前一天定时提醒，定时日程可提前5、15、30、60分钟或1天提醒。");
     }
 }

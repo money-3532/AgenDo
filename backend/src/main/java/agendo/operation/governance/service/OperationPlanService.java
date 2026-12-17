@@ -116,6 +116,34 @@ public class OperationPlanService {
         return view(actor, id, current(actor, id, false));
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<agendo.common.contract.PhasePorts.ConfirmedResult> confirmedResults(SessionActor actor, UUID id) {
+        var current = current(actor, id, false);
+        var result = json.valueToTree(view(actor, id, current));
+        var reversed = new HashSet<String>();
+        for (var batch : result.path("undoBatches")) {
+            for (var step : batch.path("steps")) {
+                if ("COMMITTED".equals(step.path("evidence").asString())) reversed.add(step.path("stepId").asString());
+            }
+        }
+        var confirmed = new ArrayList<agendo.common.contract.PhasePorts.ConfirmedResult>();
+        for (int index = 0; index < current.steps().size(); index++) {
+            var spec = current.steps().path(index);
+            var settled = result.path("steps").path(index);
+            var action = Action.valueOf(spec.path("action").asString());
+            if (!(Set.of(Action.CALENDAR_CREATE, Action.TODO_CREATE, Action.NOTE_CREATE, Action.ASSET_SAVE).contains(action))
+                    || !"COMMITTED".equals(settled.path("evidence").asString())
+                    || reversed.contains(spec.path("stepId").asString())) continue;
+            var output = settled.path("output");
+            if (!output.path("target").isObject() || !output.path("changed").asBoolean(false)) continue;
+            var target = json.treeToValue(output.path("target"), agendo.common.contract.PhasePorts.Ref.class);
+            var args = spec.path("args");
+            confirmed.add(new agendo.common.contract.PhasePorts.ConfirmedResult(action, target,
+                    args.path("title").asString(args.path("displayName").asString("")), output.path("revision").asString("")));
+        }
+        return List.copyOf(confirmed);
+    }
+
     @Transactional
     public Map<String, Object> confirm(SessionActor actor, UUID id, JsonNode body) {
         var revision = readRevision(body);
@@ -268,6 +296,11 @@ public class OperationPlanService {
             if (!OperationTargetReference.valid(approved, args, seen)
                     || plan.putIfAbsent(id.asString(), new PlanStep(id.asString(), Set.copyOf(seen))) != null) {
                 throw invalidPlan();
+            }
+            try {
+                OperationDraftValidation.validate(approved, args);
+            } catch (agendo.common.http.BusinessRequest.Failure invalid) {
+                throw new Problem(422, "VALIDATION_FAILED", invalid.getMessage());
             }
         }
         var resolved = new HashSet<String>();

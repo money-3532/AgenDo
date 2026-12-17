@@ -55,8 +55,6 @@ public class OperationRunner {
                 try {
                     result = receipts.execute(actor, claimed.identity(), claimed.step());
                 } catch (RuntimeException failure) {
-                    LOG.warn("Operation {} step {} [{}] execution failed; falling back to verify",
-                            id, claimed.step().stepId(), claimed.step().action(), failure);
                     result = receipts.verify(actor, claimed.identity(), true);
                 }
                 var completed = claimed;

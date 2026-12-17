@@ -1,7 +1,7 @@
 package agendo.asset.controller;
 
-import agendo.asset.service.AssetPreviewService;
 import agendo.asset.service.AssetService;
+import agendo.asset.service.AssetPreviewService;
 import agendo.asset.service.AssetService.Failure;
 import agendo.common.contract.PhasePorts.SessionActor;
 import agendo.common.contract.PosId;
@@ -142,8 +142,7 @@ public class AssetController {
 
     @GetMapping("/assets/{id}/preview")
     ResponseEntity<byte[]> preview(HttpServletRequest request, @PathVariable String id) {
-        var actor = actor(request, false);
-        var preview = previews.preview(actor, pathId(id));
+        var preview = previews.preview(actor(request, false), pathId(id));
         return ResponseEntity.ok().contentType(MediaType.parseMediaType(preview.mediaType()))
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         ContentDisposition.inline().filename(preview.name(), StandardCharsets.UTF_8).build().toString())
@@ -167,7 +166,8 @@ public class AssetController {
             case "UPLOAD_EXPIRED" -> "暂存文件已失效，请重新上传";
             case "IDEMPOTENCY_CONFLICT" -> "保存信息已变化，请重新发起保存";
             case "STORAGE_UNAVAILABLE" -> "文件暂时无法保存或读取，请稍后重试";
-            case "INPUT_TOO_LARGE" -> "文件大小或暂存数量超过上限";
+            case "INPUT_TOO_LARGE" -> "单个文件大小不能超过 10 MiB";
+            case "UPLOAD_LIMIT_REACHED" -> "当前登录会话的暂存文件总大小将超过 50 MiB，请释放暂存空间后再上传";
             case "UNSUPPORTED_FILE_TYPE" -> "请选择受支持的文件";
             case "PARSE_FAILED" -> "无法读取该文档，请检查文件是否损坏或加密";
             default -> "请检查提交的信息";

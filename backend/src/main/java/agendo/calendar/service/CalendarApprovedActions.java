@@ -10,7 +10,6 @@ import agendo.common.contract.PosId;
 import agendo.user.api.UserModuleApi;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import org.springframework.stereotype.Component;
-import java.time.LocalTime;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -31,22 +30,7 @@ public class CalendarApprovedActions {
         authorize(actor);
         var fields = command.fields();
         if (!fields.isObject() || fields.has("links") || fields.has("newAssets")) throw invalid();
-        var draft = ((ObjectNode) fields).deepCopy();
-        // 模型波动容错：兼容模型把开始时间写成 time 而非 startTime
-        if (draft.has("time") && !draft.has("startTime") && draft.path("time").isTextual()) {
-            draft.set("startTime", draft.get("time"));
-            draft.remove("time");
-        }
-        // 非全天日程缺 endTime 时，默认开始时间 +1 小时（与手动新建日程一致，不超过 23:59）
-        if (!draft.path("allDay").asBoolean(false) && draft.has("startTime") && !draft.has("endTime")) {
-            String start = draft.path("startTime").asText("");
-            if (start.matches("[0-9]{2}:[0-9]{2}")) {
-                LocalTime end = LocalTime.parse(start).plusHours(1);
-                if (end.isAfter(LocalTime.of(23, 59))) end = LocalTime.of(23, 59);
-                draft.put("endTime", end.toString());
-            }
-        }
-        return calendar.create(actor, new CreateEventRequest(draft));
+        return calendar.create(actor, new CreateEventRequest(fields));
     }
 
     public Event update(SessionActor actor, Update command) {

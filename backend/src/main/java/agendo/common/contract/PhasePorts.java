@@ -92,6 +92,10 @@ public final class PhasePorts {
 
     public interface AgentAnalysisApi {
         Analysis analyze(SessionActor actor, String prompt, Optional<ExtractedSource> source);
+        default Analysis analyze(SessionActor actor, String prompt, Optional<ExtractedSource> source,
+                                 List<ConfirmedResult> recentResults) {
+            return analyze(actor, prompt, source);
+        }
     }
 
     public interface ConfirmedStepExecutor {
@@ -146,7 +150,12 @@ public final class PhasePorts {
     }
     public record SearchHit(Ref ref, String title, String summary,
                             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-                            PosId occurrenceNo) {}
+                            PosId occurrenceNo,
+                            @com.fasterxml.jackson.annotation.JsonIgnore Object details) {
+        public SearchHit(Ref ref, String title, String summary, PosId occurrenceNo) {
+            this(ref, title, summary, occurrenceNo, null);
+        }
+    }
     public record RecycleItem(String id, Ref target, PosId revision, String title, Instant deletedAt,
                               @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
                               String scope,
@@ -181,6 +190,7 @@ public final class PhasePorts {
         public ExtractedSource { fragments = List.copyOf(fragments); }
     }
     public record Analysis(String kind, JsonNode candidates, String message) {}
+    public record ConfirmedResult(Action action, Ref target, String title, String revision) {}
     public record StepSpec(String stepId, Action action, JsonNode args, List<String> dependsOn) {
         public StepSpec { dependsOn = List.copyOf(dependsOn); }
     }

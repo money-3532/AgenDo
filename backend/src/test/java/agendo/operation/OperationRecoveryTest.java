@@ -172,6 +172,56 @@ class OperationRecoveryTest {
     }
 
     @Test
+    void selectedUndoProtectsDependenciesAndLeavesOtherStepsForLater() throws Exception {
+        try (var application = PhaseTestContext.emptyMySql().start()) {
+            var client = OperationConfirmationTest.client(application);
+            var headers = new HashMap<>(client.headers());
+            headers.put("Idempotency-Key", UUID.randomUUID().toString());
+            var plan = client.http().raw("POST", "/operations", headers, Map.of("steps",
+                    List.of(step("base"), step("dependent", "base"), step("independent"))));
+            assertEquals(201, plan.status(), plan.body().toString());
+            String path = "/operations/" + plan.text("/id");
+            assertEquals(202, client.json("POST", path + "/confirm", Map.of("revision", plan.text("/revision"),
+                    "planVersion", 1, "fingerprint", plan.text("/fingerprint"))).status());
+            var completed = finished(client, path);
+
+            var blocked = client.json("POST", path + "/undo-preview",
+                    Map.of("revision", completed.text("/revision"), "stepIds", List.of("base")));
+            assertEquals(200, blocked.status(), blocked.body().toString());
+            assertEquals("base", blocked.text("/conflicts/0/stepId"));
+            assertTrue(blocked.body().path("steps").isEmpty());
+
+            var selected = client.json("POST", path + "/undo-preview",
+                    Map.of("revision", blocked.text("/revision"), "stepIds", List.of("independent")));
+            assertEquals("independent", selected.text("/steps/0/stepId"), selected.body().toString());
+            assertEquals(1, selected.body().path("steps").size());
+            var confirmation = new HashMap<String, Object>(Map.of(
+                    "revision", selected.text("/revision"), "undoBatchId", selected.text("/undoBatchId"),
+                    "fingerprint", selected.text("/fingerprint")));
+            confirmation.put("stepIds", List.of("dependent"));
+            assertEquals(409, client.json("POST", path + "/undo-confirm", confirmation).status());
+            confirmation.put("stepIds", List.of("independent"));
+            assertEquals(202, client.json("POST", path + "/undo-confirm", confirmation).status());
+
+            for (int i = 0; i < 3; i++) {
+                String id = completed.text("/steps/" + i + "/output/target/id");
+                assertEquals(i == 2 ? 404 : 200, client.json("GET", "/todos/" + id, null).status());
+            }
+            var current = client.json("GET", path, null);
+            assertEquals("true", current.text("/undoAvailable"));
+            var remaining = client.json("POST", path + "/undo-preview",
+                    Map.of("revision", current.text("/revision"), "stepIds", List.of("base", "dependent")));
+            assertEquals(200, remaining.status(), remaining.body().toString());
+            assertEquals("dependent", remaining.text("/steps/0/stepId"));
+            assertEquals("base", remaining.text("/steps/1/stepId"));
+            assertEquals(202, client.json("POST", path + "/undo-confirm", Map.of(
+                    "revision", remaining.text("/revision"), "undoBatchId", remaining.text("/undoBatchId"),
+                    "fingerprint", remaining.text("/fingerprint"), "stepIds", List.of("dependent", "base"))).status());
+            assertEquals("false", client.json("GET", path, null).text("/undoAvailable"));
+        }
+    }
+
+    @Test
     void partialUndoCanRecheckOnlyThePreviouslyBlockedStep() throws Exception {
         try (var application = PhaseTestContext.emptyMySql().start()) {
             var client = OperationConfirmationTest.client(application);
