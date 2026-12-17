@@ -92,6 +92,10 @@ public final class PhasePorts {
 
     public interface AgentAnalysisApi {
         Analysis analyze(SessionActor actor, String prompt, Optional<ExtractedSource> source);
+        default Analysis analyze(SessionActor actor, String prompt, Optional<ExtractedSource> source,
+                                 List<ConfirmedResult> recentResults) {
+            return analyze(actor, prompt, source);
+        }
     }
 
     public interface ConfirmedStepExecutor {
@@ -181,6 +185,7 @@ public final class PhasePorts {
         public ExtractedSource { fragments = List.copyOf(fragments); }
     }
     public record Analysis(String kind, JsonNode candidates, String message) {}
+    public record ConfirmedResult(Action action, Ref target, String title, String revision) {}
     public record StepSpec(String stepId, Action action, JsonNode args, List<String> dependsOn) {
         public StepSpec { dependsOn = List.copyOf(dependsOn); }
     }

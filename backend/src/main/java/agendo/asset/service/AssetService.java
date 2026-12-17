@@ -38,6 +38,7 @@ import java.util.UUID;
 public class AssetService implements StagedAssetReader, SavedAssetReader, agendo.asset.api.AssetModuleApi {
     public static final String DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     private static final int MAX_FILE_BYTES = 10 * 1024 * 1024;
+    private static final long MAX_STAGED_BYTES = 50L * 1024 * 1024;
     private static final ZoneOffset BUSINESS_OFFSET = ZoneOffset.ofHours(8);
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
@@ -71,12 +72,12 @@ public class AssetService implements StagedAssetReader, SavedAssetReader, agendo
         String key = id.toString();
         transaction.executeWithoutResult(status -> {
             lockActor(actor);
-            var count = jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM asset_stage WHERE session_id = ? AND expires_at > ?
+            long stagedBytes = jdbc.queryForObject("""
+                    SELECT COALESCE(SUM(file_size), 0) FROM asset_stage WHERE session_id = ? AND expires_at > ?
                       AND status IN ('READY','UPLOADING')
-                    """, Integer.class, binary(actor.sessionId()), utc(now));
-            if (count >= 5) {
-                throw new Failure(HttpStatus.PAYLOAD_TOO_LARGE, "INPUT_TOO_LARGE");
+                    """, Long.class, binary(actor.sessionId()), utc(now));
+            if (stagedBytes + bytes.length > MAX_STAGED_BYTES) {
+                throw new Failure(HttpStatus.PAYLOAD_TOO_LARGE, "UPLOAD_LIMIT_REACHED");
             }
             jdbc.update("""
                     INSERT INTO asset_stage(id,user_id,interaction_id,object_key,status,expires_at,

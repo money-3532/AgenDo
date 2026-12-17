@@ -95,6 +95,7 @@ limit 为十进制整数 Query，1–100 条，默认 25。仅接受下列固定
 | 409 | RESULT_PENDING | 仍有在途或未知结果 | 轮询原操作 ID，勿盲重试 |
 | 409 | UNDO_CONFLICT | 撤销资格或保护条件变化 | 重新预览可撤销范围 |
 | 413 | INPUT_TOO_LARGE | 输入超过容量上限 | 按输入边界缩小文件或文本 |
+| 413 | UPLOAD_LIMIT_REACHED | 上传后当前会话的暂存文件将超过 50 MiB | 释放不再使用的暂存文件，或重新登录 |
 | 415 | UNSUPPORTED_MEDIA_TYPE | Content-Type 缺失或与端点不匹配 | 按 §1.2 提供 JSON 或 multipart，勿手工省略 boundary |
 | 415 | UNSUPPORTED_FILE_TYPE | 实际文件类型不支持 | 更换受支持格式 |
 | 422 | VALIDATION_FAILED | 参数可解析但不满足业务约束 | 按 fieldErrors 修正 |
@@ -2799,6 +2800,9 @@ curl -i -X POST -b cookies.txt -H "X-CSRF-Token: $CSRF" "$BASE/recycle-bin/ASSET
 | interactionId | UUID | 是 | 无 | 550e8400-e29b-41d4-a716-446655440003 | 当前交互 UUID，格式 [§1.1](#validation-types)；如携带，须与上传所属交互一致。 |
 | prompt | string | 是 | 无 | 请整理待办 | 去首尾空白后 1–20,000 码点，可多行；遵循多行文本规则。 |
 | input | AnalysisInput | 否 | 无 | {"type":"TEXT","text":"请提交报告"} | 至多一份输入，分支条件见 [§5.1](#validation-nested)；省略表示仅提示文本。 |
+| previousOperationId | UUID | 否 | 无 | 见操作结果 | 引用当前账号上一份计划。服务端只把有提交凭据且未撤销的新建事项交给模型用于后续指代。 |
+
+待办创建、待办内容修改和日程创建的候选校验失败时，每次分析最多尝试一次模型格式修正。仅接受能单独通过复验的单字段替换，保留原操作、目标、依赖与其他字段。定时日程缺少起止时间时直接追问。未能修正时返回 CLARIFICATION，说明出错项、原因和填写要求。修正不代替预览与确认。
 
 **请求校验**。遵循[§1.1](#validation-types)、[请求头与媒体类型](#validation-headers)。缺字段、格式或编码不合法返回 400；组合或状态不合法按错误码处理。嵌套对象与条件必填见 [§5.1](#validation-nested)，状态约束见 [§5.3](#validation-states)。
 
@@ -3243,6 +3247,7 @@ curl -i -X POST -b cookies.txt -H "X-CSRF-Token: $CSRF" "$BASE/operations/550e84
 | 参数 | 类型 | 必填 | 默认值 | 示例 | 说明 |
 |---|---|---|---|---|---|
 | revision | PosID | 是 | 无 | 1 | 必须等于目标最新修订；过时返回 409 REVISION_CONFLICT，见 [§1.1](#validation-types)。 |
+| stepIds | string[] | 否 | 整份计划 | ["s2"] | 明确选择要撤销的步骤。确认须沿用预览的选择；有未选中的已完成依赖步骤时需重新选择。 |
 
 **请求校验**。遵循[§1.1](#validation-types)、[请求头与媒体类型](#validation-headers)。缺字段、格式或编码不合法返回 400；组合或状态不合法按错误码处理。
 
@@ -3315,6 +3320,7 @@ curl -i -X POST -b cookies.txt -H "X-CSRF-Token: $CSRF" "$BASE/operations/550e84
 | revision | PosID | 是 | 无 | 1 | 必须等于目标最新修订；过时返回 409 REVISION_CONFLICT，见 [§1.1](#validation-types)。 |
 | undoBatchId | UInt32 字符串 | 是 | 无 | 1 | 1–4294967295，规范十进制字符串，须与当前有效撤销预览批次一致，见 [§1.1](#validation-types)。 |
 | fingerprint | SHA-256 | 是 | 无 | bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb | 64 位小写十六进制文本，使用服务器预览值，见 [§1.1](#validation-types)。 |
+| stepIds | string[] | 否 | 整份计划 | ["s2"] | 明确选择要撤销的步骤。确认须沿用预览的选择；有未选中的已完成依赖步骤时需重新选择。 |
 
 **请求校验**。遵循[§1.1](#validation-types)、[请求头与媒体类型](#validation-headers)。缺字段、格式或编码不合法返回 400；组合或状态不合法按错误码处理。
 
@@ -3888,7 +3894,9 @@ curl -i -X DELETE -b cookies.txt -H "X-CSRF-Token: $CSRF" "$BASE/push-subscripti
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
-| kind | enum | CANDIDATES / CLARIFICATION / NO_ACTION |
+| kind | enum | ANSWER / CANDIDATES / CLARIFICATION / NO_ACTION |
+| message | string，可选 | NO_ACTION 时给出原因。 |
+| analysisText | string，可选 | 完整分析正文，ANSWER 时返回，混合分析与操作时可随 CANDIDATES 返回。ANSWER 的候选为空，前端直接展示正文。 |
 | candidates | object[] | 候选含 clientId、action、draft、可选 source；source 含 page/paragraph/row/column/excerpt 中可用字段 |
 | questions | object[] | 每项含 id、text |
 
@@ -4002,7 +4010,7 @@ curl -i -X DELETE -b cookies.txt -H "X-CSRF-Token: $CSRF" "$BASE/push-subscripti
 <a id="validation-upload"></a>
 ### 5.2 上传与解析白名单
 
-API-25 每次只接收一个名为 file 的必填 multipart 文件 part，字节数 1–10,485,760（10 MiB），同时可选 interactionId。每个会话同时最多 5 个暂存文件、合计最多 50 MiB。 未晋升暂存文件闲置最长 24 小时。客户端扩展名比对不区分大小写，服务器核对扩展名和实际文件结构。浏览器未标媒体类型或报 application/octet-stream 时以检测后的类型为准。格式不符返回 415 UNSUPPORTED_FILE_TYPE，超过容量返回 413 INPUT_TOO_LARGE。
+API-25 每次只接收一个名为 file 的必填 multipart 文件 part，字节数 1–10,485,760（10 MiB），同时可选 interactionId。每个会话的暂存文件合计最多 50 MiB。 未晋升暂存文件闲置最长 24 小时。客户端扩展名比对不区分大小写，服务器核对扩展名和实际文件结构。浏览器未标媒体类型或报 application/octet-stream 时以检测后的类型为准。格式不符返回 415 UNSUPPORTED_FILE_TYPE，超过容量返回 413 INPUT_TOO_LARGE。
 
 | 扩展名 | 媒体类型 | 附加限制 |
 |---|---|---|

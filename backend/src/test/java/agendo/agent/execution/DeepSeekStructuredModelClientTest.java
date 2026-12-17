@@ -72,6 +72,37 @@ class DeepSeekStructuredModelClientTest {
     }
 
     @Test
+    void passesConfirmedTargetsAsStructuredContext() {
+        respond(CANDIDATE);
+        var context = new agendo.common.contract.PhasePorts.ConfirmedResult(
+                agendo.common.contract.PhasePorts.Action.CALENDAR_CREATE,
+                new agendo.common.contract.PhasePorts.Ref(agendo.common.contract.PhasePorts.ResourceType.CALENDAR_EVENT,
+                        agendo.common.contract.PosId.parse("73")), "上次创建的会议", "1");
+        client(Duration.ofSeconds(3)).analyze(new StructuredModelClient.Input(
+                "刚刚创建的日程", Optional.empty(), List.of(context)), query -> fail("不应搜索"));
+        var request = requests.remove();
+        var user = json.readTree(request.path("messages").path(1).path("content").asString());
+        assertEquals("73", user.at("/recentResults/0/target/id").asString());
+        assertEquals("上次创建的会议", user.at("/recentResults/0/title").asString());
+    }
+
+    @Test
+    void preservesTheCompleteDocumentAnswerWithoutCreatingCandidates() {
+        String reply = "摘要：报名截止周五。\n\n注意事项：携带学生证。";
+        var response = json.createObjectNode().put("kind", "ANSWER").put("message", reply);
+        response.putArray("candidates");
+        respond(response.toString());
+
+        var result = client(Duration.ofSeconds(3)).analyze(
+                new StructuredModelClient.Input("分析这个文件",
+                        Optional.of(new ExtractedSource(List.of(new SourceFragment("第 1 页", "报名通知"))))),
+                query -> fail("不应搜索"));
+        assertEquals("ANSWER", result.kind());
+        assertEquals(reply, result.message());
+        assertTrue(result.candidates().isEmpty());
+    }
+
+    @Test
     void performsSearchThroughTheSuppliedReadTool() {
         responses.add("""
                 {"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[
@@ -94,20 +125,44 @@ class DeepSeekStructuredModelClientTest {
     }
 
     @Test
+    void reportsTheOutputLimitAsDistinctFromInvalidResponseFormat() {
+        responses.add("""
+                {"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}
+                """);
+        var failure = assertThrows(StructuredModelClient.Unavailable.class,
+                () -> client(Duration.ofSeconds(3)).analyze(input(), query -> fail("不应搜索")));
+        assertEquals("模型回复达到长度上限，请分段提问", failure.getMessage());
+    }
+
+    @Test
+    void distinguishesNetworkFailureStagesWithoutLoggingRawMessages() {
+        assertEquals("transport_dns", DeepSeekStructuredModelClient.transportOutcome(
+                new IOException(new java.net.UnknownHostException())));
+        assertEquals("transport_tls", DeepSeekStructuredModelClient.transportOutcome(
+                new IOException(new javax.net.ssl.SSLHandshakeException("handshake"))));
+        assertEquals("transport_connection", DeepSeekStructuredModelClient.transportOutcome(new java.net.ConnectException()));
+        assertEquals("transport_reset", DeepSeekStructuredModelClient.transportOutcome(
+                new IOException(new java.net.SocketException("Connection reset"))));
+        assertEquals("transport_incomplete_response", DeepSeekStructuredModelClient.transportOutcome(
+                new IOException(new java.io.EOFException())));
+        assertEquals("transport_unknown", DeepSeekStructuredModelClient.transportOutcome(new IOException()));
+    }
+
+    @Test
     void rejectsEmptyContent() {
         respond(" ");
-        assertUnavailable(Duration.ofSeconds(3));
+        assertUnavailable(Duration.ofSeconds(3), "模型回复格式无法解析，请重试");
     }
 
     @Test
     void rejectsInvalidCandidateFields() {
         respond(CANDIDATE.replace("\"draft\":{", "\"draft\":null,\"other\":{"));
-        assertUnavailable(Duration.ofSeconds(3));
+        assertUnavailable(Duration.ofSeconds(3), "模型回复格式无法解析，请重试");
     }
 
     @Test
     void reportsAnUnavailableModelWhenUpstreamTimesOut() {
-        assertUnavailable(Duration.ofMillis(250));
+        assertUnavailable(Duration.ofMillis(250), "等待模型响应超时，请重试");
     }
 
     @Test
@@ -128,10 +183,10 @@ class DeepSeekStructuredModelClientTest {
         return new StructuredModelClient.Input("测试报名表", Optional.empty());
     }
 
-    private void assertUnavailable(Duration timeout) {
+    private void assertUnavailable(Duration timeout, String expectedMessage) {
         var failure = assertThrows(IllegalStateException.class,
                 () -> client(timeout).analyze(input(), query -> fail("不应搜索")));
-        assertEquals("模型服务暂不可用", failure.getMessage());
+        assertEquals(expectedMessage, failure.getMessage());
     }
 
     private DeepSeekStructuredModelClient client(Duration timeout) {
