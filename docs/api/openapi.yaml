@@ -4334,6 +4334,12 @@ components:
             properties:
               clientId:
                 type: "string"
+                description: "按响应顺序分配的步骤编号 s1、s2 等。"
+              dependsOn:
+                type: "array"
+                items:
+                  type: "string"
+                description: "引用本次候选响应中的前置步骤编号，与 draft.fromStep 引用一致。"
               action:
                 type: "string"
               draft:
@@ -4358,7 +4364,7 @@ components:
                 additionalProperties: false
             required: ["clientId","action","draft"]
             additionalProperties: false
-          description: "候选含 clientId、action、draft、可选 source；source 含 page/paragraph/row/column/excerpt 中可用字段"
+          description: "候选含 clientId、action、draft、可选 dependsOn 与 source。步骤编号及其依赖、结果引用一致。source 含 page/paragraph/row/column/excerpt 中可用字段。"
         questions:
           type: "array"
           items:

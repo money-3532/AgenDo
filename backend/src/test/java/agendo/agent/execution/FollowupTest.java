@@ -2,79 +2,87 @@ package agendo.agent.execution;
 
 import agendo.common.contract.PhasePorts.*;
 import agendo.common.contract.PosId;
-import java.util.List;
+import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import tools.jackson.databind.json.JsonMapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FollowupTest {
     private final JsonMapper json = JsonMapper.builder().build();
+    private final SessionActor actor = new SessionActor(PosId.parse("1"), UUID.randomUUID());
 
-    private SearchHit todo(String id, String date) {
-        var ref = new Ref(ResourceType.TODO, PosId.parse(id));
-        var deadline = json.createObjectNode().put("date", date);
-        var item = new Todo(ref.id(), PosId.parse("1"), "交周报", null, deadline, "NORMAL", null, "CLOSED", "OPEN", "OPEN");
-        return new SearchHit(ref, item.title(), null, null, item);
-    }
-
-    @Test
-    void onlyAcceptsUniqueDateAndMatchingId() {
-        var first = todo("1", "2027-03-05");
-        var pair = List.of(first, todo("2", "2027-03-12"));
-        assertTrue(AgentAnalysisService.matchesSelection(pair, "2", "删12号那条。"));
-        assertTrue(AgentAnalysisService.matchesSelection(pair, "1", "5号那条。"));
-        assertFalse(AgentAnalysisService.matchesSelection(pair, "1", "删12号那条。"));
-        assertFalse(AgentAnalysisService.matchesSelection(List.of(first, todo("3", "2027-04-05")), "1", "5号那条。"));
-    }
-
-    @Test
-    void pairsNewObjectsInsteadOfOldNamesakes() {
-        var steps = json.createArrayNode();
-        steps.addObject().put("action","NOTE_CREATE").put("clientId","n").putObject("draft").put("title","讲义");
-        steps.addObject().put("action","TODO_CREATE").put("clientId","t").putObject("draft").put("title","备课");
-        var link = json.createObjectNode();
-        link.putObject("draft").putObject("left").put("id","100");
-        AgentAnalysisService.bindNewPair("建备忘录讲义和待办备课，关联已有待办",steps,link);
-        assertEquals("100",link.at("/draft/left/id").asString());
-        AgentAnalysisService.bindNewPair("建备忘录讲义和待办备课并关联",steps,link);
-        assertEquals("n",link.at("/draft/left/fromStep").asString());
-        assertEquals("t",link.at("/draft/right/fromStep").asString());
-    }
-
-    @Test
-    void attachmentKeepsRelationOnDirectRequestAndSaveConfirmation() {
-        var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory();
-        beans.addBean("model", (StructuredModelClient) (input, tools) -> fail("附件目标明确时应直接生成计划"));
+    private AgentAnalysisService service(StructuredModelClient model) {
+        var beans = new StaticListableBeanFactory();
+        beans.addBean("model", model);
         var catalog = new AgentToolCatalog(List.of(), null) {
             @Override StructuredModelClient.ReadTools forActor(SessionActor actor) {
-                return title -> List.of(new SearchHit(new Ref(ResourceType.CALENDAR_EVENT, PosId.parse("8")),
-                        "概率论复习", null, null, null));
+                return query -> java.util.stream.IntStream.rangeClosed(1,7).mapToObj(i ->
+                        new SearchHit(new Ref(ResourceType.TODO, PosId.parse(""+i)), "科目"+i+"作业", null,null)).toList();
             }
         };
-        var service = new AgentAnalysisService(beans.getBeanProvider(StructuredModelClient.class), catalog, json);
-        var source = java.util.Optional.of(new ExtractedSource(List.of(), java.util.UUID.randomUUID()));
-        var actor = new SessionActor(PosId.parse("1"), java.util.UUID.randomUUID());
-        String request = "把这个临时文件关联到概率论复习";
+        return new AgentAnalysisService(beans.getBeanProvider(StructuredModelClient.class),catalog,json);
+    }
+
+    @Test void batchAndFollowupsPreserveModelOutput() {
         var history = json.createArrayNode();
-        history.addObject().put("role","user").put("text", request);
-        history.addObject().put("role","assistant").put("text","请确认保存到资料库吗？");
-        for (boolean confirmed : List.of(false, true)) {
-            var items = service.analyze(actor, confirmed ? "确认" : request, source, List.of(),
-                    confirmed ? history : null).candidates();
-            assertEquals(2, items.size());
-            assertEquals(confirmed, items.at("/0/draft/inLibrary").asBoolean());
-            assertEquals("8", items.at("/1/draft/left/id").asString());
-            assertEquals("file", items.at("/1/dependsOn/0").asString());
+        for (String text : List.of("把未完成的作业待办全部调到下下周一","全部","全部都要调整","全部选择","确认","5号那条。")) {
+            var plan = json.createArrayNode();
+            var api = service((input, tools) -> {
+                assertEquals(text,input.prompt());
+                assertEquals(history,input.history());
+                for (var hit : tools.searchOwned("作业")) {
+                    var id = hit.ref().id().decimal();
+                    var draft = plan.addObject().put("clientId","todo-"+id).put("action","TODO_UPDATE").putObject("draft");
+                    draft.put("id",id).put("revision","3").putObject("changes").putObject("deadline")
+                            .put("type","DATE").put("date","2026-12-28");
+                }
+                return new Analysis("CANDIDATES",plan,"已找到七项，请预览。");
+            });
+            var result = api.analyze(actor,text,Optional.empty(), List.of(),history);
+            assertEquals("已找到七项，请预览。",result.message());
+            assertEquals(7,result.candidates().size());
+            assertEquals(plan,result.candidates());
+            history.addObject().put("role","user").put("text",text);
+            history.addObject().put("role","assistant").put("text","请选择");
         }
     }
 
-    @Test
-    void carriesPendingRequestOnly() {
-        var history = json.createArrayNode();
-        history.addObject().put("role", "user").put("text", "买纸，14点开会");
-        history.addObject().put("role", "assistant").put("text", "请补充会议时长");
-        assertTrue(AgentAnalysisService.contextualRequest("开一小时。", history).contains("买纸，14点开会"));
-        assertEquals("查日程", AgentAnalysisService.contextualRequest("查日程", history));
-        assertEquals("开一小时。", AgentAnalysisService.contextualRequest("开一小时。", null));
+    @Test void answerSurvivesMultipleHits() {
+        var api = service((input,tools) -> {
+            tools.searchOwned("作业");
+            return new Analysis("ANSWER",json.createArrayNode(),"可以查看当前状态。");
+        });
+        assertEquals("可以查看当前状态。",api.analyze(actor,"你无法操作这几个待办吗",Optional.empty()).message());
+    }
+
+    @Test void preservesExistingRelationTarget() {
+        var items = json.createArrayNode();
+        items.addObject().put("action","TODO_CREATE").put("clientId","a").putObject("draft").put("title","备课");
+        items.addObject().put("action","NOTE_CREATE").put("clientId","b").putObject("draft").put("title","讲义")
+                .putArray("body").addObject().put("type","PARAGRAPH").putArray("runs").addObject().put("text","内容");
+        var link = items.addObject().put("action","RELATION_CREATE").put("clientId","c").putObject("draft");
+        link.putObject("left").put("type","TODO").put("id","100");
+        link.putObject("right").put("fromStep","b").put("output","target");
+        var api = service((input,tools) -> new Analysis("CANDIDATES",items,"关联指定的待办"));
+        var result = api.analyze(actor,"建待办备课和备忘录讲义，关联第一个备课", Optional.empty());
+        assertEquals("100",result.candidates().at("/2/draft/left/id").asString());
+    }
+
+    @Test void attachmentUsesModelPlanAndCurrentUpload() {
+        var upload = UUID.randomUUID();
+        var source = Optional.of(new ExtractedSource(List.of(),upload));
+        var api = service((input,tools) -> {
+            var items = json.createArrayNode();
+            items.addObject().put("action","ASSET_SAVE").put("clientId","file").putObject("draft").put("inLibrary",false);
+            var link = items.addObject().put("action","RELATION_CREATE").put("clientId","link").putObject("draft");
+            link.putObject("left").put("type","CALENDAR_EVENT").put("id","8");
+            link.putObject("right").put("fromStep","file").put("output","target");
+            return new Analysis("CANDIDATES",items,"保存并关联");
+        });
+        var result = api.analyze(actor,"把这个临时文件关联到概率论复习",source);
+        assertEquals("保存并关联",result.message());
+        assertEquals(upload.toString(),result.candidates().at("/0/draft/uploadId").asString());
+        assertEquals("file",result.candidates().at("/1/dependsOn/0").asString());
     }
 }

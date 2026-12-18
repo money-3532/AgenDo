@@ -94,7 +94,7 @@ public class AnalyzeInputController {
                     && !result.message().isBlank() ? List.of(Map.of("id", "q1", "text", result.message())) : List.of();
             var bodyResult = new java.util.LinkedHashMap<String, Object>();
             bodyResult.put("kind", result.kind());
-            bodyResult.put("candidates", result.candidates());
+            bodyResult.put("candidates", canonicalCandidateIds(result.candidates()));
             bodyResult.put("questions", questions);
             if ("NO_ACTION".equals(result.kind()) && result.message() != null) {
                 bodyResult.put("message", result.message());
@@ -117,6 +117,39 @@ public class AnalyzeInputController {
         } catch (IllegalStateException | IOException unavailable) {
             return unavailable();
         }
+    }
+
+    // The preview protocol uses sequential step IDs. Translate the complete reference graph
+    // together, without changing the action, target, or business parameters.
+    static JsonNode canonicalCandidateIds(JsonNode candidates) {
+        var ids = new java.util.LinkedHashMap<String, String>();
+        for (var candidate : candidates) {
+            var id = candidate.path("clientId");
+            if (!id.isString() || id.asString().isBlank()
+                    || ids.putIfAbsent(id.asString(), "s" + (ids.size() + 1)) != null)
+                throw new IllegalStateException("Invalid candidate identifiers");
+        }
+        JsonNode result = candidates.deepCopy();
+        for (var candidate : result) {
+            var node = (tools.jackson.databind.node.ObjectNode) candidate;
+            node.put("clientId", ids.get(node.path("clientId").asString()));
+            if (node.path("dependsOn") instanceof tools.jackson.databind.node.ArrayNode dependencies) {
+                for (int i = 0; i < dependencies.size(); i++) {
+                    String step = ids.get(dependencies.path(i).asString(""));
+                    if (step == null) throw new IllegalStateException("Unknown candidate dependency");
+                    dependencies.set(i, tools.jackson.databind.node.StringNode.valueOf(step));
+                }
+            }
+            for (String field : List.of("left", "right", "id", "seriesId")) {
+                var reference = node.path("draft").path(field);
+                if (reference instanceof tools.jackson.databind.node.ObjectNode endpoint && endpoint.has("fromStep")) {
+                    String step = ids.get(endpoint.path("fromStep").asString(""));
+                    if (step == null) throw new IllegalStateException("Unknown candidate reference");
+                    endpoint.put("fromStep", step);
+                }
+            }
+        }
+        return result;
     }
 
     private ExtractedSource source(SessionActor actor, UUID interaction, JsonNode input) throws IOException {

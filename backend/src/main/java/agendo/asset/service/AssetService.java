@@ -313,13 +313,14 @@ public class AssetService implements StagedAssetReader, SavedAssetReader, agendo
                 SELECT a.* FROM asset a LEFT JOIN asset p ON p.id=? AND p.user_id=a.user_id
                  WHERE a.user_id=? AND a.status='ACTIVE' AND (?=FALSE OR a.is_library_member=TRUE)
                  AND (? IS NULL OR (a.uploaded_at,a.id)<(p.uploaded_at,p.id))
-                 AND (? IS NULL OR LOCATE(?,a.name)>0 OR LOCATE(?,a.purpose)>0 OR EXISTS (
+                 AND (? IS NULL OR LOCATE(?,a.name)>0 OR LOCATE(?,a.original_filename)>0
+                      OR LOCATE(?,a.purpose)>0 OR EXISTS (
                      SELECT 1 FROM JSON_TABLE(a.keywords,'$[*]' COLUMNS (term VARCHAR(128) PATH '$')) k
                       WHERE LOCATE(?,k.term)>0))
                  AND (? IS NULL OR JSON_CONTAINS(a.keywords,JSON_QUOTE(?)))
                  ORDER BY a.uploaded_at DESC,a.id DESC LIMIT ?
                 """, (row, index) -> asset(row), lastId, actor.userId().toJdbc(), library, lastId,
-                q, q, q, q, keyword, keyword, size);
+                q, q, q, q, q, keyword, keyword, size);
     }
 
     public Asset details(SessionActor actor, PosId id) {

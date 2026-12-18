@@ -3909,7 +3909,7 @@ curl -i -X DELETE -b cookies.txt -H "X-CSRF-Token: $CSRF" "$BASE/push-subscripti
 | kind | enum | ANSWER / CANDIDATES / CLARIFICATION / NO_ACTION |
 | message | string，可选 | NO_ACTION 时给出原因。 |
 | analysisText | string，可选 | 完整分析正文，ANSWER 时返回，混合分析与操作时可随 CANDIDATES 返回。ANSWER 的候选为空，前端直接展示正文。 |
-| candidates | object[] | 候选含 clientId、action、draft、可选 source；source 含 page/paragraph/row/column/excerpt 中可用字段 |
+| candidates | object[] | 候选含 clientId、action、draft、可选 dependsOn 与 source。clientId 按响应顺序为 s1、s2 等，dependsOn 与 draft 中的 fromStep 使用同一组编号。source 含 page/paragraph/row/column/excerpt 中可用字段。 |
 | questions | object[] | 每项含 id、text |
 
 <a id="dto-operation"></a>

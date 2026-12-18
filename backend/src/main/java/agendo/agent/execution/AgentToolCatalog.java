@@ -89,16 +89,25 @@ public class AgentToolCatalog {
         return new Page<>(hits, truncated ? "more" : null);
     }
 
-    List<SearchHit> mentionedTodos(SessionActor actor, String prompt) {
+    List<SearchHit> mentionedTodos(SessionActor actor, String prompt, tools.jackson.databind.JsonNode history) {
         var owner = owners.get(ResourceType.TODO);
         if (owner == null) return List.of();
         String existing = prompt.replaceAll("(?:新?建|添加|新增|另加)(?:个|一个)?待办[^，。；,;\\n]*", "");
         if (existing.isBlank()) return List.of();
+        var context = new StringBuilder(existing);
+        if (history != null && prompt.length() <= 40) {
+            for (int i = history.size()-1; i >= Math.max(0, history.size()-8); i--) {
+                var turn = history.path(i);
+                if (turn.has("detail")) break;
+                context.append('\n').append(turn.path("text").asString(""));
+            }
+        }
+        String titles = context.toString();
         var page = owner.search(actor, new SearchFilter(null, List.of(ResourceType.TODO), null, null, 50, null));
         if (page.nextCursor() != null) return List.of();
         return page.items().stream().filter(hit -> {
             String title = hit.title();
-            return existing.contains(title) || (title.startsWith("交") && title.length() >= 3
+            return titles.contains(title) || (title.startsWith("交") && title.length() >= 3
                     && existing.contains(title.substring(1) + "交了"));
         }).toList();
     }
@@ -126,17 +135,27 @@ public class AgentToolCatalog {
             if (assets != null) {
                 for (var file : assets.list(actor, true, 10, null, query.strip(), null)) {
                     var ref = new Ref(ResourceType.ASSET, file.id());
-                    hits.put(List.of(ref), new SearchHit(ref, file.displayName(), file.purpose(), null,
+                    String summary = "文件名：" + file.fileName()
+                            + (file.purpose() == null ? "" : "｜用途：" + file.purpose());
+                    hits.put(List.of(ref), new SearchHit(ref, file.displayName(), summary, null,
                             Map.of("revision", file.revision().decimal())));
                 }
             }
+            var rankedFiles = new LinkedHashMap<List<?>, SearchHit>();
             if (rag != null) for (var hit : rag.search(actor, query.strip())) {
                 var key = List.of(hit.ref());
                 var named = hits.get(key);
-                hits.put(key, named == null ? hit : new SearchHit(hit.ref(), hit.title(), hit.summary(),
-                        hit.occurrenceNo(), named.details()));
+                rankedFiles.putIfAbsent(key, named == null || hit.details() != null ? hit
+                        : new SearchHit(hit.ref(), hit.title(), hit.summary(), hit.occurrenceNo(), named.details()));
             }
-            return new ArrayList<>(hits.values()).stream().limit(10).toList();
+            hits.forEach((key, hit) -> {
+                if (hit.ref().type() == ResourceType.ASSET) rankedFiles.putIfAbsent(key, hit);
+            });
+            var result = new ArrayList<>(rankedFiles.values().stream().limit(10).toList());
+            for (var hit : hits.values()) {
+                if (hit.ref().type() != ResourceType.ASSET && result.size() < 20) result.add(hit);
+            }
+            return List.copyOf(result);
         };
     }
 }

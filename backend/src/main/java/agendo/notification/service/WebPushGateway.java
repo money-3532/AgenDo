@@ -4,6 +4,7 @@ import nl.martijndwars.webpush.Encoding;
 import nl.martijndwars.webpush.Notification;
 import nl.martijndwars.webpush.PushService;
 import nl.martijndwars.webpush.Utils;
+import org.apache.http.HttpHost;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
@@ -27,10 +28,16 @@ import java.security.Security;
 class WebPushGateway implements PushGateway {
     private final PushService push;
     private final CloseableHttpClient client;
+    private final boolean localProxy;
 
     WebPushGateway(@Value("${agendo.push.vapid.public-key}") String publicKey,
                    @Value("${agendo.push.vapid.private-key}") String privateKey,
-                   @Value("${agendo.push.vapid.subject}") String subject) {
+                   @Value("${agendo.push.vapid.subject}") String subject,
+                   @Value("${agendo.push.local-proxy-port:0}") int proxyPort) {
+        if (proxyPort < 0 || proxyPort > 65_535) {
+            throw new IllegalArgumentException("Invalid local Web Push proxy port");
+        }
+        localProxy = proxyPort != 0;
         try {
             Security.addProvider(new BouncyCastleProvider());
             push = new PushService(publicKey, privateKey, subject);
@@ -43,9 +50,14 @@ class WebPushGateway implements PushGateway {
         }
         var timeouts = RequestConfig.custom().setConnectTimeout(3_000).setConnectionRequestTimeout(3_000)
                 .setSocketTimeout(5_000).build();
-        client = HttpClients.custom().setDefaultRequestConfig(timeouts).disableRedirectHandling()
-                .setDnsResolver(WebPushGateway::resolvePublicAddresses)
-                .disableAutomaticRetries().disableCookieManagement().build();
+        var builder = HttpClients.custom().setDefaultRequestConfig(timeouts).disableRedirectHandling()
+                .setDnsResolver(host -> localProxy && "127.0.0.1".equals(host)
+                        ? InetAddress.getAllByName(host) : resolvePublicAddresses(host))
+                .disableAutomaticRetries().disableCookieManagement();
+        if (localProxy) {
+            builder.setProxy(new HttpHost("127.0.0.1", proxyPort, "http"));
+        }
+        client = builder.build();
     }
 
     private static InetAddress[] resolvePublicAddresses(String host) throws UnknownHostException {
@@ -69,6 +81,14 @@ class WebPushGateway implements PushGateway {
 
     @Override
     public Result send(URI endpoint, byte[] publicKey, byte[] authSecret, String payload, int ttlSeconds) {
+        if (localProxy) {
+            try {
+                // A CONNECT proxy resolves the destination itself. Check it here as well.
+                resolvePublicAddresses(endpoint.getHost());
+            } catch (UnknownHostException noResolution) {
+                return Result.UNKNOWN;
+            }
+        }
         org.apache.http.client.methods.HttpPost request;
         try {
             var message = new Notification(endpoint.toASCIIString(), Utils.loadPublicKey(publicKey), authSecret,

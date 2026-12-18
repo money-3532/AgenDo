@@ -44,26 +44,13 @@ public class AgentAnalysisService implements AgentAnalysisApi {
         var model = models.getIfAvailable();
         if (model == null) throw new IllegalStateException("模型服务暂不可用");
         var tools = catalog.forActor(actor);
-        if (source.map(ExtractedSource::uploadId).isPresent()) {
-            var attachment = attachmentPlan(prompt.strip(), history, tools);
-            if (attachment != null) {
-                if (!"CANDIDATES".equals(attachment.kind())) return attachment;
-                return candidates(attachment, new SearchObservation(), recentResults, model, prompt, source);
-            }
-        }
         var search = new SearchObservation();
-        String request = contextualRequest(prompt.strip(), history);
         var reader = new StructuredModelClient.ReadTools() {
             public List<SearchHit> mentionedTodos() {
-                var hits = catalog.mentionedTodos(actor, request);
-                search.found |= !hits.isEmpty();
-                search.matches.addAll(hits.stream().collect(Collectors.groupingBy(SearchHit::title)).values());
-                return hits;
+                return catalog.mentionedTodos(actor, prompt, history);
             }
             public List<SearchHit> searchOwned(String query) {
                 var hits = tools.searchOwned(query);
-                search.performed = true;
-                search.found |= !hits.isEmpty();
                 search.matches.add(hits);
                 return hits;
             }
@@ -79,7 +66,7 @@ public class AgentAnalysisService implements AgentAnalysisApi {
                 return page;
             }
         };
-        var result = model.analyze(new StructuredModelClient.Input(request, source, recentResults, history), reader);
+        var result = model.analyze(new StructuredModelClient.Input(prompt, source, recentResults, history), reader);
         if (result == null || result.kind() == null) throw new IllegalStateException("模型没有返回分析结果");
         return switch (result.kind()) {
             case "ANSWER", "NO_ACTION", "CLARIFICATION" -> new Analysis(result.kind(), json.createArrayNode(), result.message());
@@ -88,48 +75,9 @@ public class AgentAnalysisService implements AgentAnalysisApi {
         };
     }
 
-    private Analysis attachmentPlan(String prompt, JsonNode history, StructuredModelClient.ReadTools tools) {
-        boolean library = false;
-        if (prompt.matches("(?:可以|好的?|确认|同意|是的?|可以先保存|保存|确认保存|保存到资料库)[。！]?")
-                && history != null && history.size() >= 2) {
-            var question = history.path(history.size()-1);
-            var prior = history.path(history.size()-2);
-            String text = question.path("text").asString("");
-            if ("assistant".equals(question.path("role").asString("")) && !question.has("detail")
-                    && text.contains("保存") && text.matches("(?s).*(是否|确认|[？?]).*")
-                    && "user".equals(prior.path("role").asString(""))) {
-                prompt = prior.path("text").asString("");
-                library = text.contains("资料库");
-            }
-        }
-        var match = java.util.regex.Pattern.compile(
-                "(?:请)?(?:帮我)?(?:把|将)?(?:这个|这份|该|刚上传的)?(?:临时)?(?:文件|附件|文档)(?:关联到|挂到|附到|绑定到|关联至)(日程|待办)?[「《“]?([^，。！？；、,;!?\\n」》”]{1,100})[」》”]?[。！]?")
-                .matcher(prompt);
-        if (!match.matches()) return null;
-        String title = match.group(2).strip();
-        if (title.isBlank()) return null;
-        var type = match.group(1);
-        var hits = tools.searchOwned(title).stream().filter(h -> title.equals(h.title()))
-                .filter(h -> (h.ref().type() == ResourceType.CALENDAR_EVENT && !"待办".equals(type))
-                        || (h.ref().type() == ResourceType.TODO && !"日程".equals(type))).toList();
-        var items = json.createArrayNode();
-        if (hits.size() != 1) return new Analysis("CLARIFICATION", items, hits.isEmpty()
-                ? "请确认要关联的日程或待办的完整标题。" : "有多个同名事项，请补充日期或时间。");
-        var ref = hits.get(0).ref();
-        items.addObject().put("clientId","file").put("action","ASSET_SAVE").putObject("draft").put("inLibrary",library);
-        var link = items.addObject().put("clientId","link").put("action","RELATION_CREATE").putObject("draft");
-        link.putObject("left").put("type",ref.type().name()).put("id",ref.id().decimal());
-        link.putObject("right").put("fromStep","file").put("output","target");
-        return new Analysis("CANDIDATES", items, (library ? "将文件保存到资料库" : "仅保存为附件")
-                + "并关联到「" + title + "」，请核对两项操作。");
-    }
-
     private Analysis candidates(Analysis result, SearchObservation search, List<ConfirmedResult> recentResults,
                                 StructuredModelClient model, String prompt, Optional<ExtractedSource> source) {
         boolean attempted = false;
-        if (search.performed && !search.found && recentResults.isEmpty() && source.isEmpty()) {
-            return new Analysis("NO_ACTION", json.createArrayNode(), "没有找到资料");
-        }
         var accepted = json.createArrayNode();
         if (result.candidates() != null && result.candidates().isArray()) {
             for (var candidate : result.candidates()) {
@@ -152,16 +100,7 @@ public class AgentAnalysisService implements AgentAnalysisApi {
                             return new Analysis("CLARIFICATION", json.createArrayNode(),
                                     "这是重复日程，请确认要处理哪一天，以及仅本次、本次及以后还是整个系列。");
                         }
-                        var alternatives = search.alternatives(approved, targetId);
-                        if (!alternatives.isEmpty() && !matchesSelection(alternatives, targetId, prompt)) {
-                            String choices = alternatives.stream()
-                                    .map(hit -> hit.title() + "（" + choiceLabel(hit) + "）")
-                                    .collect(Collectors.joining("、"));
-                            return new Analysis("CLARIFICATION", json.createArrayNode(),
-                                    "找到多个匹配资料，请选择：" + choices);
-                        }
                         var normalized = normalizeCandidate(approved, candidate);
-                        if (approved == Action.RELATION_CREATE) bindNewPair(prompt, accepted, (ObjectNode) normalized);
                         if (approved == Action.ASSET_SAVE) {
                             var upload = source.map(ExtractedSource::uploadId);
                             if (upload.isEmpty()) {
@@ -169,12 +108,17 @@ public class AgentAnalysisService implements AgentAnalysisApi {
                             }
                             var file = (ObjectNode) normalized.path("draft");
                             file.put("uploadId", upload.get().toString());
-                            if (!file.has("inLibrary")) file.put("inLibrary", true);
+                            if (!file.has("inLibrary")) file.put("inLibrary", false);
                         }
                         try {
                             agendo.operation.governance.service.OperationDraftValidation.validate(
                                     approved, normalized.path("draft"));
                         } catch (agendo.common.http.BusinessRequest.Failure invalid) {
+                            if (approved == Action.ASSET_UPDATE && !candidate.path("draft").has("revision")) {
+                                var choices = search.alternatives(approved, targetId);
+                                if (!choices.isEmpty()) return new Analysis("CLARIFICATION", json.createArrayNode(),
+                                        "请指定资料：" + choices.stream().map(h -> h.title() + "（" + choiceLabel(h) + "）").collect(Collectors.joining("、")));
+                            }
                             String problem = "第" + (accepted.size() + 1) + "项，" + invalid.getMessage();
                             var corrected = attempted ? null : repair(model, prompt, source, approved, normalized, problem);
                             if (corrected == null) return new Analysis("CLARIFICATION", json.createArrayNode(), problem);
@@ -184,7 +128,7 @@ public class AgentAnalysisService implements AgentAnalysisApi {
                         accepted.add(normalized);
                     }
                 } catch (IllegalArgumentException unsupportedAction) {
-                    // Unsupported model proposals cannot reach governance.
+                    return new Analysis("NO_ACTION", json.createArrayNode(), "计划包含不支持的操作，未提交。");
                 }
             }
         }
@@ -311,37 +255,6 @@ public class AgentAnalysisService implements AgentAnalysisApi {
         return normalized;
     }
 
-    static void bindNewPair(String prompt, JsonNode steps, ObjectNode relation) {
-        if (steps.size() != 2 || !prompt.contains("关联") || !prompt.contains("待办")
-                || !prompt.contains("备忘录") || prompt.matches("(?s).*(已有|原来|之前|旧的|现有|刚才|上次|以前).*")) return;
-        var actions = steps.valueStream().map(s -> s.path("action").asString("")).collect(Collectors.toSet());
-        if (!actions.equals(java.util.Set.of("NOTE_CREATE", "TODO_CREATE"))) return;
-        for (var step : steps) {
-            String title = step.path("draft").path("title").asString("");
-            if (title.isBlank() || !prompt.contains(title)) return;
-        }
-        var draft = relation.putObject("draft");
-        var dependencies = relation.putArray("dependsOn");
-        for (int i = 0; i < 2; i++) {
-            String key = steps.path(i).path("clientId").asString();
-            draft.putObject(i == 0 ? "left" : "right").put("fromStep", key).put("output", "target");
-            dependencies.add(key);
-        }
-    }
-
-    static String contextualRequest(String prompt, JsonNode history) {
-        if (history == null || history.size() < 2 || !prompt.matches(
-                "(?:开|持续|时长)?[一二三四五六七八九十半0-9.]+(?:小时|分钟)[。！]?|(?:删掉?|修改|选)?[0-9年月]+[号日]的?那条[。！]?")) return prompt;
-        var question = history.path(history.size() - 1);
-        var original = history.path(history.size() - 2);
-        if (!"assistant".equals(question.path("role").asString("")) || question.has("detail")
-                || !"user".equals(original.path("role").asString(""))
-                || !question.path("text").asString("").matches("(?s).*(请|哪|补充|[？?]).*")) return prompt;
-        return "上一轮待补充的请求：" + original.path("text").asString("") + "\n本轮补充：" + prompt
-                + "\n合并为完整计划，保留所有步骤。按原事项名称重新搜索，以查到的日期区分同名项，"
-                + "不能按今天推算用户所选月份。已给出开始时间和时长时计算结束时间。";
-    }
-
     private static String choiceLabel(SearchHit hit) {
         if (hit.details() instanceof Todo todo && todo.deadline() != null && todo.deadline().hasNonNull("date"))
             return todo.deadline().path("date").asString();
@@ -349,28 +262,11 @@ public class AgentAnalysisService implements AgentAnalysisApi {
         return hit.summary() == null ? "未注明日期" : hit.summary();
     }
 
-    static boolean matchesSelection(List<SearchHit> hits, String id, String prompt) {
-        var date = java.util.regex.Pattern.compile("(?:(\\d{4})年)?(?:(\\d{1,2})月)?(\\d{1,2})[日号](?:的)?那条[。！]?")
-                .matcher(prompt.strip().replaceFirst("^(删掉?|修改|选)", ""));
-        if (!date.matches()) return false;
-        var selected = hits.stream().filter(hit -> hit.details() instanceof Todo || hit.details() instanceof Event)
-                .filter(hit -> choiceLabel(hit).matches("\\d{4}-\\d{2}-\\d{2}"))
-                .filter(hit -> {
-                    var day = java.time.LocalDate.parse(choiceLabel(hit));
-                    return day.getDayOfMonth() == Integer.parseInt(date.group(3))
-                            && (date.group(2) == null || day.getMonthValue() == Integer.parseInt(date.group(2)))
-                            && (date.group(1) == null || day.getYear() == Integer.parseInt(date.group(1)));
-                }).toList();
-        return selected.size() == 1 && selected.get(0).ref().id().decimal().equals(id);
-    }
-
     private Analysis invalidTodo() {
         return new Analysis("CLARIFICATION", json.createArrayNode(), "待办信息不完整，请核对标题、截止时间和说明后重新分析。");
     }
 
     private static final class SearchObservation {
-        private boolean performed;
-        private boolean found;
         private final List<List<SearchHit>> matches = new ArrayList<>();
         private final List<SearchHit> byDate = new ArrayList<>();
 

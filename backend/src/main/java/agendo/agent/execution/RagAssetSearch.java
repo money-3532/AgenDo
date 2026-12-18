@@ -98,7 +98,10 @@ class RagAssetSearch {
                 var current = assets.details(actor, indexed.id());
                 if (current.inLibrary() && current.revision().equals(indexed.revision())) {
                     result.add(new SearchHit(new Ref(ResourceType.ASSET, current.id()), current.displayName(),
-                            hit.location() + "：" + hit.excerpt(), null));
+                            "文件名：" + current.fileName()
+                                    + (current.purpose() == null ? "" : "｜用途：" + current.purpose())
+                                    + "｜" + hit.location() + "：" + hit.excerpt(), null,
+                            java.util.Map.of("revision", current.revision().decimal())));
                 }
             } catch (AssetService.Failure failure) {
                 if (failure.status().value() != 404) throw failure;
