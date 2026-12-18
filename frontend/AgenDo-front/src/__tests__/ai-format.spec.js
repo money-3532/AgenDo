@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatValue, formatFieldValue } from '../stores/ai'
+import { formatValue, formatFieldValue, formatDisplayText } from '../stores/ai'
 
 describe('formatValue 自然语言翻译', () => {
   it('截止时间：DATETIME 带时分，DATE 不带', () => {
@@ -40,6 +40,24 @@ describe('formatValue 自然语言翻译', () => {
     expect(formatValue('description', null)).toBe('无')
     expect(formatValue('allDay', true)).toBe('是')
     expect(formatValue('allDay', false)).toBe('否')
+  })
+
+  it('字符串化的 JSON 也能翻译成人话', () => {
+    expect(formatValue('deadline', '{"type":"DATETIME","date":"2026-12-20","time":"19:00"}')).toBe('12月20日 19:00')
+    expect(formatValue('deadline', '{"type":"DATE","date":"2026-12-20"}')).toBe('12月20日')
+    expect(formatValue('reminder', '{"type":"BEFORE_MINUTES","value":15}')).toBe('提前15分钟')
+    expect(formatValue('priority', 'URGENT')).toBe('紧急')
+  })
+})
+
+describe('formatDisplayText 执行计划详情兜底', () => {
+  it('旧历史快照里的 JSON 字符串按中文标签翻译', () => {
+    expect(formatDisplayText('截止', '{"type":"DATETIME","date":"2026-12-20","time":"19:00"}')).toBe('12月20日 19:00')
+  })
+
+  it('已翻译好的自然语言原样返回', () => {
+    expect(formatDisplayText('截止', '12月20日 19:00')).toBe('12月20日 19:00')
+    expect(formatDisplayText('优先级', '紧急')).toBe('紧急')
   })
 })
 

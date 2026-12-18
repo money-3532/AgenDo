@@ -1,6 +1,7 @@
 <script setup>
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { refKey } from '@/api'
+import { formatDisplayText } from '@/stores/ai'
 
 const props = defineProps({
   step: { type: Object, required: true },
@@ -43,7 +44,7 @@ const targetKey = () => (props.step.output?.target ? refKey(props.step.output.ta
     <p v-if="step.details?.target" class="step__summary">{{ step.details.target }}</p>
     <ul v-if="step.details?.lines.length" class="resource-list">
       <li v-for="line in step.details.lines" :key="line.label">
-        <span>{{ line.label }} {{ line.before !== null ? line.before + ' → ' : '' }}{{ line.after }}</span>
+        <span>{{ line.label }} {{ line.before !== null ? formatDisplayText(line.label, line.before) + ' → ' : '' }}{{ formatDisplayText(line.label, line.after) }}</span>
       </li>
     </ul>
     <p v-if="step.output?.changed" class="step__summary">变更已提交</p>

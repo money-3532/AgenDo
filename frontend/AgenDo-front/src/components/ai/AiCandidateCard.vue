@@ -29,6 +29,8 @@ const selectOptionsFor = (field) => (optionsFor(field) || []).map(([value, label
 const isDate = (field) => ['date', 'deadline'].includes(field.key)
 const isTime = (field) => ['startTime', 'endTime'].includes(field.key)
 const isLong = (field) => ['description', 'body', 'changes'].includes(field.key)
+// 兼容旧快照：被字符串化的 JSON 也按自然语言展示，不出现原始 JSON
+const isJsonField = (field) => field.kind === 'json' || (typeof field.value === 'string' && /^\s*[\[{]/.test(field.value))
 
 const sourceLabel = computed(() => {
   const source = candidate.value?.source
@@ -81,13 +83,7 @@ const setSelected = (value) => {
           :disabled="disabled || readonly"
           block
         />
-        <div v-else-if="field.kind === 'json'" class="candidate__json">
-          <div class="candidate__preview">{{ formatFieldValue(field) }}</div>
-          <details v-if="!readonly" class="candidate__raw">
-            <summary>原始数据</summary>
-            <textarea v-model="field.value" rows="3" :disabled="disabled"></textarea>
-          </details>
-        </div>
+        <div v-else-if="isJsonField(field)" class="candidate__preview">{{ formatFieldValue(field) }}</div>
         <textarea
           v-else-if="isLong(field)"
           v-model="field.value"
@@ -222,12 +218,6 @@ const setSelected = (value) => {
   line-height: 1.6;
 }
 
-.candidate__json {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
-
 .candidate__preview {
   width: 100%;
   min-width: 0;
@@ -240,16 +230,5 @@ const setSelected = (value) => {
   color: var(--color-text-primary);
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-.candidate__raw summary {
-  font-size: var(--font-size-9);
-  color: var(--color-text-muted);
-  cursor: pointer;
-  user-select: none;
-}
-
-.candidate__raw textarea {
-  margin-top: var(--space-5);
 }
 </style>

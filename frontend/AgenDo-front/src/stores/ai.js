@@ -39,18 +39,30 @@ const fieldLabels = {
   date: '日期', startTime: '开始时间', endTime: '结束时间', location: '地点',
   allDay: '全天', recurrence: '重复', body: '正文', status: '状态', action: '状态操作',
   displayName: '文件名称', purpose: '用途', keywords: '关键词', inLibrary: '加入资料库', scope: '修改范围',
-  id: '目标编号', seriesId: '系列编号', occurrenceNo: '实例序号', revision: '目标版本',
+  changes: '变更内容', id: '目标编号', seriesId: '系列编号', occurrenceNo: '实例序号', revision: '目标版本',
   uploadId: '上传文件编号', left: '关联一端', right: '关联另一端',
 }
+const labelToKey = Object.fromEntries(Object.entries(fieldLabels).map(([key, label]) => [label, key]))
 const scopeLabels = { THIS: '仅本次', THIS_AND_FOLLOWING: '本次及以后', ENTIRE_SERIES: '整个系列' }
 const priorityLabels = { NORMAL: '常规', IMPORTANT: '重要', URGENT: '紧急', DEFERABLE: '可延后' }
 const actionLabels = { COMPLETE: '完成', CANCEL: '取消', REOPEN: '重开' }
 const recurrenceLabels = { DAILY: '每天', WEEKLY: '每周', MONTHLY: '每月' }
+// 识别被字符串化的 JSON（模型偶尔把对象字段输出成字符串），统一转成自然语言
+const parseJsonLike = (value) => {
+  if (typeof value !== 'string') return { parsed: false }
+  const text = value.trim()
+  if (!text || (text[0] !== '{' && text[0] !== '[')) return { parsed: false }
+  try { return { parsed: true, value: JSON.parse(text) } } catch { return { parsed: false } }
+}
 // 把结构化字段值翻译成自然语言，避免在核对/执行详情里暴露原始 JSON
 export function formatValue(key, value) {
-  if (key === 'recurrence') return formatRecurrence(value)
-  if (value === null || value === undefined) return '无'
+  if (value === null || value === undefined) return key === 'recurrence' ? '不重复' : '无'
   if (typeof value === 'boolean') return value ? '是' : '否'
+  if (typeof value === 'string') {
+    const parsed = parseJsonLike(value)
+    if (parsed.parsed) return formatValue(key, parsed.value)
+  }
+  if (key === 'recurrence') return formatRecurrence(value)
   if (typeof value === 'object') {
     if (key === 'deadline') {
       const date = value.date ? formatDateCN(value.date) : ''
@@ -74,6 +86,7 @@ function formatReminder(value) {
 }
 function formatRecurrence(value) {
   if (!value) return '不重复'
+  if (typeof value === 'string') return recurrenceLabels[value] || '无'
   if (typeof value !== 'object') return '无'
   const base = recurrenceLabels[value.type]
   if (!base) return Object.entries(value).map(([k, v]) => `${fieldLabels[k] || k}：${formatValue(k, v)}`).join('；')
@@ -84,13 +97,19 @@ function formatRecurrence(value) {
   if (value.type === 'MONTHLY' && value.dayOfMonth) return `每月${value.dayOfMonth}日`
   return base
 }
-// 候选字段可能是字符串化的 JSON（kind==='json'），解析后再翻译，兼容历史快照里未带 display 的字段
+// 候选字段可能是字符串化的 JSON（kind==='json'），统一翻译成自然语言，兼容历史快照里未带 display 的字段
 export function formatFieldValue(field) {
-  let value = field.value
-  if (field.kind === 'json') {
-    try { value = JSON.parse(value) } catch { /* 解析失败时原样展示字符串 */ }
+  return formatValue(field.key, field.value)
+}
+// 执行计划详情里的字段值兜底翻译：旧版历史快照可能已把 JSON 字符串存进 before/after，按中文标签反查字段名后重新格式化
+export function formatDisplayText(label, text) {
+  if (text === null || text === undefined) return ''
+  if (typeof text === 'string') {
+    const parsed = parseJsonLike(text)
+    if (!parsed.parsed) return text
+    return formatValue(labelToKey[label] || label, parsed.value)
   }
-  return formatValue(field.key, value)
+  return formatValue(labelToKey[label] || label, text)
 }
 const objectPaths = { TODO: '/todos/', CALENDAR: '/calendar/events/', NOTE: '/notes/', ASSET: '/assets/' }
 
@@ -127,7 +146,7 @@ function prepareCandidates(source) {
   return candidates.map((candidate, index) => {
     const fields = Object.entries(candidate.draft || {}).map(([key, value]) => ({
       key, label: fieldLabels[key] || key,
-      kind: typeof value === 'boolean' ? 'boolean' : typeof value === 'string' ? 'text' : 'json',
+      kind: typeof value === 'boolean' ? 'boolean' : typeof value === 'string' && !parseJsonLike(value).parsed ? 'text' : 'json',
       value: typeof value === 'string' || typeof value === 'boolean' ? value : JSON.stringify(value),
     }))
     return {
