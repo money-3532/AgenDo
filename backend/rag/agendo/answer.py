@@ -22,8 +22,9 @@ SYSTEM_PROMPT = """你是 AgenDo 资料库的检索助手。只能依据给定�
 2. 每个结论都必须带 [n]，编号只能引用给定的片段；
 3. 资料里没有的信息，直接说“资料库中没有找到”，不要推测；
 4. 同名文件用用途/版本区分，不要把两份文件的数字混成一条结论；
-5. 不要复述问题，不要写“根据资料片段”这类套话，回答不超过 4 句；
-6. 如果答案取决于用户未说明的身份、角色、版本或时段，而资料里对不同情况有不同规则，不要替用户假设；只输出“需要澄清：<一个简短问题>”，不要给结论和引用。"""
+5. 不要复述问题，不要写“根据资料片段”这类套话，回答不超过 4 句；用户要求对比时可用简短列表逐项列出差异；
+6. 如果答案取决于用户未说明的身份、角色、版本或时段，而资料里对不同情况有不同规则，不要替用户假设；只输出“需要澄清：<一个简短问题>”，不要给结论和引用；
+7. 用户明确要求对比、比较或说明新旧/不同版本的差异时，必须分别引用相关文件，逐项说明异同，不能只引用一份，也不能在用户已经要求对比时先让用户选择其中一份。"""
 
 REWRITE_PROMPT = """你是检索查询改写器。根据对话历史，把用户最后一句话改写成一条独立、可检索的中文查询。
 要求：
@@ -34,6 +35,7 @@ REWRITE_PROMPT = """你是检索查询改写器。根据对话历史，把用户
 
 _CITE_RE = re.compile(r"\[(\d+)\]")
 _CLARIFY_RE = re.compile(r"^(?:需要澄清|需要确认|澄清|CLARIFY)\s*[：:]\s*(.+)$", re.I | re.S)
+_COMPARE_RE = re.compile(r"对比|比较|区别|差异|不同|新旧|各版本|分别|逐项|两份|多份")
 _ABSENCE_RE = re.compile(r"没有找到|未找到|没有相关|未提及|未说明|没有写|未写|未指定|没有指定|未设置|没有设置")
 _YEAR_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _ANAPHORA_RE = re.compile(r"那|这个|那个|该|它|上面|刚才|前面|同样|呢|还|再")
@@ -154,14 +156,18 @@ def ask(
             "generator": "none",
         }
 
-    if result.get("requiresChoice") and len(hits) >= 2:
+    compare_requested = bool(_COMPARE_RE.search(query) or _COMPARE_RE.search(rewritten))
+    if result.get("requiresChoice") and len(hits) >= 2 and not compare_requested:
         options = []
         choices = []
         for hit in hits:
             purpose = (hit.get("purpose") or "").strip()
+            file_name = (hit.get("fileName") or "").strip()
             name = hit.get("displayName") or "资料"
-            options.append(f"《{name}》（{purpose}）" if purpose else f"《{name}》")
-            choices.append({"assetId": hit.get("assetId"), "displayName": name, "purpose": purpose or None})
+            extras = [part for part in (purpose, file_name) if part]
+            options.append(f"《{name}》（{'，'.join(extras)}）" if extras else f"《{name}》")
+            choices.append({"assetId": hit.get("assetId"), "displayName": name,
+                            "purpose": purpose or None, "fileName": file_name or None})
         question = "检测到多份同名或相近的资料，请先确认要查哪一份：" + "；".join(options) + "。"
         return {
             "answer": question,
@@ -195,6 +201,7 @@ def ask(
                 "chunkId": h["chunkId"],
                 "excerpt": h["excerpt"][:200],
                 "score": h["score"],
+                "fileName": h.get("fileName"),
                 **extra,
             }
         )
@@ -224,7 +231,7 @@ def ask(
             pass
 
     return {
-        "answer": _extractive_answer(hits),
+        "answer": _extractive_answer(source_hits, compare=compare_requested),
         **base,
         "confidence": "high" if hits[0]["score"] > 0.45 else "medium",
         "generator": "extractive",
@@ -240,8 +247,9 @@ def _expand_scope_hits(
 ) -> list[dict]:
     """把命中文件的其他条款也带进证据，避免只看一页就下结论。
 
-    资料库、选定文件和暂存上传都用同一逻辑：每个文件先放排名命中的那个块
-    （保证 [1] 与检索首位一致），再按页码补其余非标题块；块数与字符数分别受
+    资料库、选定文件和暂存上传都用同一逻辑：**先给每个命中文件放它命中的那个块**
+    （保证 [1] 与检索首位一致），再按命中顺序轮流补每份文件的其他非标题块，避免
+    第一份文件的长正文把第二份文件的证据挤出预算；块数与字符数分别受
     AGENDO_ASK_EVIDENCE_CHUNKS/CHARS 限制。
     """
     rows = scope_rows(account_id, asset_ids=asset_ids, upload_id=upload_id)
@@ -253,56 +261,92 @@ def _expand_scope_hits(
     seen: set[tuple[int, int]] = set()
     budget = config.ASK_EVIDENCE_CHARS
     limit = max(1, config.ASK_EVIDENCE_CHUNKS)
+
+    def add(row: dict, hit: dict) -> bool:
+        nonlocal budget
+        if len(expanded) >= limit or budget <= 0:
+            return False
+        key = (int(row["asset_id"]), int(row["id"]))
+        if key in seen:
+            return False
+        text = str(row.get("text") or "").strip()
+        if not text:
+            return False
+        if len(text) > budget:
+            text = text[:budget]
+        seen.add(key)
+        expanded.append(
+            {
+                "assetId": hit["assetId"],
+                "displayName": hit["displayName"],
+                "page": row.get("page_from") or 1,
+                "chunkId": row["id"],
+                "excerpt": text,
+                "score": hit["score"],
+                "purpose": hit.get("purpose") or row.get("purpose") or "",
+            }
+        )
+        budget -= len(text)
+        return True
+
+    pending: list[tuple[dict, list[dict]]] = []
+    # 第一轮：每个命中文件先保留自己的命中块，再多文件对比时不会丢掉后面的文件
     for hit in hits:
         group = by_asset.get(int(hit["assetId"]), [])
         if not group:
             continue
-        first = [row for row in group if row["id"] == hit["chunkId"]]
+        first = next((row for row in group if row["id"] == hit["chunkId"]), None)
         others = sorted(
             (row for row in group if row["id"] != hit["chunkId"]),
             key=lambda row: (row.get("page_from") or 1, row["id"]),
         )
         body = [row for row in others if row.get("kind") != "heading"]
         headings = [row for row in others if row.get("kind") == "heading"]
-        for row in [*first, *body, *headings]:
+        if first is not None:
+            add(first, hit)
+        pending.append((hit, [*body, *headings]))
+
+    # 第二轮：各文件轮流补一块，避免第一份文件先吃满全部块数/字符预算
+    while len(expanded) < limit and budget > 0:
+        progressed = False
+        for hit, extras in pending:
             if len(expanded) >= limit or budget <= 0:
                 break
-            key = (int(row["asset_id"]), int(row["id"]))
-            if key in seen:
+            if not extras:
                 continue
-            text = str(row.get("text") or "").strip()
-            if not text:
-                continue
-            if len(text) > budget:
-                text = text[:budget]
-            seen.add(key)
-            expanded.append(
-                {
-                    "assetId": hit["assetId"],
-                    "displayName": hit["displayName"],
-                    "page": row.get("page_from") or 1,
-                    "chunkId": row["id"],
-                    "excerpt": text,
-                    "score": hit["score"],
-                    "purpose": hit.get("purpose") or row.get("purpose") or "",
-                }
-            )
-            budget -= len(text)
-        if len(expanded) >= limit:
+            add(extras.pop(0), hit)
+            progressed = True
+        if not progressed:
             break
     return expanded
 
 
-def _extractive_answer(hits: list[dict]) -> str:
-    first = hits[0]
+def _hit_label(hit: dict) -> str:
+    purpose = (hit.get("purpose") or "").strip()
+    file_name = (hit.get("fileName") or "").strip()
+    extras = [part for part in (purpose, file_name) if part]
+    return f"{hit['displayName']}（{'；'.join(extras)}）" if extras else hit["displayName"]
+
+
+def _extractive_answer(sources: list[dict], *, compare: bool = False) -> str:
+    first = sources[0]
     body = _clip(first["excerpt"], 260)
-    text = f"根据《{first['displayName']}》第 {first['page']} 页：{body} [1]"
-    second = next(
-        (h for h in hits[1:] if h["score"] > 0.55 and h["displayName"] != first["displayName"]),
-        None,
-    )
-    if second:
-        text += f"\n另外《{second['displayName']}》也相关：{_clip(second['excerpt'], 120)} [2]"
+    text = f"根据《{_hit_label(first)}》第 {first['page']} 页：{body} [1]"
+    selected: list[tuple[int, dict]] = []
+    seen_assets = {first["assetId"]}
+    for position, hit in enumerate(sources[1:], start=2):
+        if hit["assetId"] in seen_assets:
+            continue
+        if compare:
+            selected.append((position, hit))
+        elif hit["score"] > 0.55 and hit["displayName"] != first["displayName"]:
+            selected.append((position, hit))
+            break
+        seen_assets.add(hit["assetId"])
+        if len(selected) >= 2:
+            break
+    for position, hit in selected:
+        text += f"\n另外《{_hit_label(hit)}》也相关：{_clip(hit['excerpt'], 120)} [{position}]"
     return text
 
 
@@ -359,8 +403,10 @@ def _support_ratio(text: str, citations: list[dict]) -> float:
 def _llm_answer(query: str, hits: list[dict], history: list[dict[str, str]]) -> str:
     sources = []
     for index, hit in enumerate(hits, start=1):
-        purpose = hit.get("purpose") or ""
-        label = f"{hit['displayName']}（{purpose}）" if purpose else hit["displayName"]
+        purpose = (hit.get("purpose") or "").strip()
+        file_name = (hit.get("fileName") or "").strip()
+        extras = [part for part in (purpose, file_name) if part]
+        label = f"{hit['displayName']}（{'；'.join(extras)}）" if extras else hit["displayName"]
         sources.append(f"[{index}] {label} 第{hit['page']}页：{_clip(hit['excerpt'], 600)}")
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     if history:

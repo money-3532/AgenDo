@@ -19,7 +19,7 @@ FILTER_PROMPT = """你是 AgenDo 资料库的检索结果相关性筛选器。�
 规则：
 1. 用户明确限定版本（初版/旧版 vs 变更/延期）、时段（晨场/夜场、春季/秋季）、角色（访客 vs 工作人员/志愿者）、用途（借用/归还 vs 采购）时，只保留符合限定的文件，剔除相反、旧版或不相关的干扰项；
 2. 若候选中有多份标题完全相同的文件，而用户没有给出能区分它们的版本、时段、角色或条件，必须把这些同名文件全部保留，并把 requiresChoice 设为 true，不能替用户挑一份；若用户没有说明身份、角色、版本或时段，候选里又有分别适用于不同角色/版本的资料，也应全部保留，供后续澄清或综合回答；其余确实相关的候选保留；
-3. 候选只给了标题、用途、关键词和摘录；若无法确认某份不相关，宁可保留；
+3. 候选只给了标题、文件名、用途、关键词和摘录；若无法确认某份不相关，宁可保留；
 4. 如果所有候选都与问题无关，keep 为空数组；
 5. 只输出一个 JSON 对象，格式：{"keep":[1,2],"requiresChoice":false}。keep 使用候选编号（从 1 开始）；requiresChoice 表示需要用户在多份同名/同主题文件中先澄清。"""
 
@@ -59,8 +59,11 @@ def filter_hits(query: str, result: dict, *, top_k: int) -> dict:
     lines = []
     for index, hit in enumerate(pool, start=1):
         purpose = hit.get("purpose") or ""
+        file_name = hit.get("fileName") or ""
         excerpt = " ".join(str(hit.get("excerpt") or "").split())[:160]
-        lines.append(f"{index}. 《{hit['displayName']}》｜用途：{purpose}｜摘录：{excerpt}")
+        lines.append(
+            f"{index}. 《{hit['displayName']}》｜文件名：{file_name}｜用途：{purpose}｜摘录：{excerpt}"
+        )
     messages = [
         {"role": "system", "content": FILTER_PROMPT},
         {"role": "user", "content": f"用户问题：{query}\n\n候选文件：\n" + "\n".join(lines)},

@@ -469,7 +469,7 @@ def list_chunks(account_id: str, asset_id: int) -> list[dict[str, Any]]:
 def load_index(account_id: str, asset_ids: list[int] | None = None) -> list[dict[str, Any]]:
     """取出该账号可检索分块；asset_ids 非空时只取这些文件（可含未入库的选中文件）。"""
     sql = """select c.id, c.asset_id, c.kind, c.text, c.heading_path, c.page_from, c.page_to,
-                      a.display_name, a.purpose, a.keywords, v.vec
+                      a.display_name, a.file_name, a.purpose, a.keywords, v.vec
                  from chunks c
                  join assets a on a.id = c.asset_id
                  join documents d on d.id = c.document_id

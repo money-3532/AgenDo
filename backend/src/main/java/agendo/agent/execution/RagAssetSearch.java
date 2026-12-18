@@ -79,7 +79,8 @@ class RagAssetSearch {
                 characters += fragments.stream().mapToLong(fragment -> fragment.text().length()).sum();
                 if (characters > MAX_CORPUS_CHARS) throw unavailable(null);
                 String id = asset.id().decimal();
-                documents.add(new Document(id, asset.displayName(), asset.purpose(), asset.keywords(), fragments));
+                documents.add(new Document(id, asset.displayName(), asset.fileName(), asset.purpose(),
+                        asset.keywords(), fragments));
                 candidates.put(id, asset);
             }
             if (page.size() < 50) break;
@@ -125,8 +126,6 @@ class RagAssetSearch {
             var builder = new ProcessBuilder(python, "-B", worker.toString(), input.toString(), output.toString())
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD);
-            builder.environment().put("AGENDO_EMBED_PROVIDER", "hash");
-            builder.environment().put("AGENDO_RERANK_PROVIDER", "heuristic");
             process = builder.start();
             if (!process.waitFor(remaining(deadline), TimeUnit.NANOSECONDS) || process.exitValue() != 0) {
                 throw unavailable(null);
@@ -154,7 +153,7 @@ class RagAssetSearch {
     }
 
     private record Request(String query, List<Document> documents) {}
-    private record Document(String id, String displayName, String purpose, List<String> keywords,
+    private record Document(String id, String displayName, String fileName, String purpose, List<String> keywords,
                             List<SourceFragment> fragments) {}
     private record Hit(String id, String location, String excerpt) {}
 }

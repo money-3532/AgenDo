@@ -14,8 +14,13 @@ from . import config
 log = logging.getLogger("agendo.llm")
 
 
-def chat(messages: list[dict[str, str]], *, max_tokens: int, temperature: float) -> str:
-    """OpenAI 兼容 /chat/completions；网络类错误重试一次，失败抛 RuntimeError。"""
+def chat(messages: list[dict[str, str]], *, max_tokens: int, temperature: float,
+         timeout: float | None = None, attempts: int = 2) -> str:
+    """OpenAI 兼容 /chat/completions；网络类错误默认重试一次，失败抛 RuntimeError。
+
+    timeout/attempts 供可选步骤（如查询扩展）使用，避免一个非关键 LLM 调用
+    长时间拖住检索主链路。
+    """
     payload = {
         "model": config.LLM_MODEL,
         "temperature": temperature,
@@ -24,7 +29,7 @@ def chat(messages: list[dict[str, str]], *, max_tokens: int, temperature: float)
     }
     data = json.dumps(payload).encode("utf-8")
     last_error: Exception | None = None
-    for _ in range(2):
+    for _ in range(max(1, attempts)):
         req = urllib.request.Request(
             f"{config.LLM_BASE_URL}/chat/completions",
             data=data,
@@ -35,7 +40,7 @@ def chat(messages: list[dict[str, str]], *, max_tokens: int, temperature: float)
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=config.LLM_TIMEOUT) as resp:
+            with urllib.request.urlopen(req, timeout=timeout or config.LLM_TIMEOUT) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
             return body["choices"][0]["message"]["content"].strip()
         except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError) as exc:
