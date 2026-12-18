@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import DateField from '@/components/ui/DateField.vue'
 import SelectField from '@/components/ui/SelectField.vue'
 import TimeField from '@/components/ui/TimeField.vue'
-import { useAiStore } from '@/stores/ai'
+import { useAiStore, formatFieldValue } from '@/stores/ai'
 
 const props = defineProps({
   index: { type: Number, required: true },
@@ -81,8 +81,15 @@ const setSelected = (value) => {
           :disabled="disabled || readonly"
           block
         />
+        <div v-else-if="field.kind === 'json'" class="candidate__json">
+          <div class="candidate__preview">{{ formatFieldValue(field) }}</div>
+          <details v-if="!readonly" class="candidate__raw">
+            <summary>原始数据</summary>
+            <textarea v-model="field.value" rows="3" :disabled="disabled"></textarea>
+          </details>
+        </div>
         <textarea
-          v-else-if="field.kind === 'json' || isLong(field)"
+          v-else-if="isLong(field)"
           v-model="field.value"
           rows="3"
           :disabled="disabled || readonly"
@@ -213,5 +220,36 @@ const setSelected = (value) => {
 .candidate__field textarea {
   resize: vertical;
   line-height: 1.6;
+}
+
+.candidate__json {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.candidate__preview {
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-5) var(--space-8);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius-6);
+  background: var(--color-bg-input);
+  font-size: var(--font-size-10);
+  line-height: 1.6;
+  color: var(--color-text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.candidate__raw summary {
+  font-size: var(--font-size-9);
+  color: var(--color-text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.candidate__raw textarea {
+  margin-top: var(--space-5);
 }
 </style>

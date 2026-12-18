@@ -98,10 +98,6 @@ const phase = computed(() => props.taskData?.operation?.phase)
 const doneCount = computed(() => steps.value.filter((step) => step.status === 'SUCCEEDED').length)
 const stopReason = computed(() => props.taskData?.operation?.stopReason || '')
 
-const noticeIcon = computed(() => ({
-  running: 'hourglass', success: 'check', info: 'info',
-}[ai.verifyNotice?.tone] || 'info'))
-
 const PLAN_TEXT = '已生成执行计划，请核对后确认。'
 const CANDIDATE_TEXT = '已整理候选操作，可逐项核对后预览。'
 
@@ -206,10 +202,6 @@ watch(
           :class="{ 'ai-drawer__body--loading': loading, 'ai-drawer__body--railed': ai.messages.length }"
           @scroll.passive="onBodyScroll"
         >
-          <p v-if="ai.verifyNotice" class="ai-notice" :class="`ai-notice--${ai.verifyNotice.tone}`" role="status">
-            <AppIcon :name="noticeIcon" :size="12" />
-            {{ ai.verifyNotice.text }}
-          </p>
         <AiConversation
           :messages="ai.messages"
           :thinking="ai.thinking"
@@ -270,13 +262,6 @@ watch(
                 :steps="message.detail.steps"
                 @open-entry="id => $emit('open-entry', id)"
               />
-              <button
-                v-if="message.detail.planId"
-                class="ai-detail-verify"
-                type="button"
-                :disabled="loading || ai.taskLoading"
-                @click="ai.openTask(message.detail.planId)"
-              >刷新结果</button>
             </template>
             <p v-else class="ai-detail-empty">该任务来自旧版对话记录，未保存可展开的步骤详情。</p>
           </template>
@@ -364,29 +349,6 @@ watch(
 
 .ai-drawer .step--skipped {
   opacity: 0.7;
-}
-
-/* 手动「刷新结果」后状态发生变更的步骤：品牌色描边 + 呼吸脉冲，5 秒后由 store 清除高亮 */
-.ai-drawer .step--highlight {
-  border-color: var(--color-brand);
-  background: var(--color-bg-active);
-  box-shadow: 0 0 0 1px var(--color-brand);
-  animation: step-highlight-pulse 1.8s ease-in-out;
-}
-
-@keyframes step-highlight-pulse {
-  0% { box-shadow: 0 0 0 1px var(--color-brand); }
-  50% { box-shadow: 0 0 0 3px var(--color-brand); }
-  100% { box-shadow: 0 0 0 1px var(--color-brand); }
-}
-
-.ai-drawer .step__updated {
-  padding: 1px var(--space-6);
-  border-radius: var(--radius-full);
-  background: var(--color-tag-blue-bg);
-  font-size: var(--font-size-9);
-  color: var(--color-tag-blue-text);
-  white-space: nowrap;
 }
 
 .ai-drawer .step__head {
@@ -736,58 +698,5 @@ watch(
   font-size: var(--font-size-10);
   line-height: 1.6;
   color: var(--color-danger-text);
-}
-
-/* 刷新结果的瞬时反馈条：吸顶保证滚动到下方点击时也可见 */
-.ai-notice {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-  margin-bottom: var(--space-8);
-  padding: var(--space-8) var(--space-10);
-  border-radius: var(--radius-8);
-  font-size: var(--font-size-10);
-  line-height: 1.6;
-}
-
-.ai-notice--info {
-  background: var(--color-tag-neutral-bg);
-  color: var(--color-text-secondary);
-}
-
-.ai-notice--success {
-  background: var(--color-tag-green-bg);
-  color: var(--color-tag-green-text);
-}
-
-.ai-notice--running {
-  background: var(--color-tag-blue-bg);
-  color: var(--color-tag-blue-text);
-}
-
-/* 历史计划快照下的「刷新结果」按钮 */
-.ai-detail-verify {
-  align-self: flex-start;
-  height: 26px;
-  padding: 0 var(--space-12);
-  border: 1px solid var(--color-border-input);
-  border-radius: var(--radius-6);
-  background: var(--color-bg-card);
-  font-size: var(--font-size-10);
-  color: var(--color-text-secondary);
-  transition: border-color 0.15s ease, color 0.15s ease;
-}
-
-.ai-detail-verify:hover {
-  border-color: var(--color-brand);
-  color: var(--color-brand);
-}
-
-.ai-detail-verify:disabled {
-  opacity: 0.6;
-  cursor: default;
 }
 </style>

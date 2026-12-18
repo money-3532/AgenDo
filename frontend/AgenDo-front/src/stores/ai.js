@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { request } from '@/api/http'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useCalendarStore } from '@/stores/calendar'
+import { formatDateCN, WEEKDAY_LABELS } from '@/utils/date'
 import { listSessions, readSession, writeSession, updateSessionMeta, deleteSessionRecord } from './chatHistory'
 
 const operationPath = (id) => '/operations/' + encodeURIComponent(id)
@@ -11,20 +12,11 @@ const activeSessionKey = (account) => `agendo-active-session:${account}`
 // 登录 / 新标签页 / 重开浏览器时无标记 → 新建一条空白对话；刷新时有标记 → 恢复上次会话，不丢输入
 const ENTRY_SEEDED_KEY = 'agendo-ai-entry-seeded'
 const newSessionId = () => 'sess_' + (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36))
-let verifyTimer = null
-// 手动刷新后变更步骤的高亮定时器：与 verifyNotice 解耦，独立控制消退
-let highlightTimer = null
 // 会话切换 / 并发加载的竞态令牌：仅最后一次操作生效，避免乱序覆盖或重复建会话
 let switchToken = 0
 let loadHistoryPromise = null
 // 新建会话完成后的短暂冷却：挡住「第一次已落库、第二次紧接着点」的快速连点产生重复空白会话
 const NEW_SESSION_COOLDOWN_MS = 500
-const clearVerifyTimer = () => {
-  if (verifyTimer) { clearTimeout(verifyTimer); verifyTimer = null }
-}
-const clearHighlightTimer = () => {
-  if (highlightTimer) { clearTimeout(highlightTimer); highlightTimer = null }
-}
 // AI 回答「思考阶段」的定时器：消息 id -> setTimeout 句柄
 const thinkingTimers = new Map()
 const clearThinkingTimers = () => {
@@ -51,11 +43,54 @@ const fieldLabels = {
   uploadId: '上传文件编号', left: '关联一端', right: '关联另一端',
 }
 const scopeLabels = { THIS: '仅本次', THIS_AND_FOLLOWING: '本次及以后', ENTIRE_SERIES: '整个系列' }
-const valueLabel = value => {
+const priorityLabels = { NORMAL: '常规', IMPORTANT: '重要', URGENT: '紧急', DEFERABLE: '可延后' }
+const actionLabels = { COMPLETE: '完成', CANCEL: '取消', REOPEN: '重开' }
+const recurrenceLabels = { DAILY: '每天', WEEKLY: '每周', MONTHLY: '每月' }
+// 把结构化字段值翻译成自然语言，避免在核对/执行详情里暴露原始 JSON
+export function formatValue(key, value) {
+  if (key === 'recurrence') return formatRecurrence(value)
   if (value === null || value === undefined) return '无'
   if (typeof value === 'boolean') return value ? '是' : '否'
-  if (typeof value === 'object') return JSON.stringify(value)
-  return scopeLabels[value] || String(value)
+  if (typeof value === 'object') {
+    if (key === 'deadline') {
+      const date = value.date ? formatDateCN(value.date) : ''
+      const time = value.type === 'DATETIME' && value.time ? ` ${value.time}` : ''
+      return date + time || '无'
+    }
+    if (key === 'reminder') return formatReminder(value)
+    return Object.entries(value).map(([k, v]) => `${fieldLabels[k] || k}：${formatValue(k, v)}`).join('；')
+  }
+  if (key === 'priority') return priorityLabels[value] || String(value)
+  if (key === 'scope') return scopeLabels[value] || String(value)
+  if (key === 'action') return actionLabels[value] || String(value)
+  return String(value)
+}
+function formatReminder(value) {
+  if (value.type === 'NONE' || value.mode === 'DISABLED') return '不提醒'
+  if (value.type === 'BEFORE_MINUTES') return `提前${value.value ?? ''}分钟`
+  if (value.type === 'AT_TIME') return value.time ? `定时提醒 ${value.time}` : '准时提醒'
+  if (value.mode === 'ENABLED') return '已开启提醒'
+  return Object.entries(value).map(([k, v]) => `${fieldLabels[k] || k}：${formatValue(k, v)}`).join('；')
+}
+function formatRecurrence(value) {
+  if (!value) return '不重复'
+  if (typeof value !== 'object') return '无'
+  const base = recurrenceLabels[value.type]
+  if (!base) return Object.entries(value).map(([k, v]) => `${fieldLabels[k] || k}：${formatValue(k, v)}`).join('；')
+  if (value.type === 'WEEKLY' && Array.isArray(value.weekdays) && value.weekdays.length) {
+    const names = value.weekdays.map((n) => WEEKDAY_LABELS[(Number(n) - 1) % 7] || n).join('、')
+    return `每周 ${names}`
+  }
+  if (value.type === 'MONTHLY' && value.dayOfMonth) return `每月${value.dayOfMonth}日`
+  return base
+}
+// 候选字段可能是字符串化的 JSON（kind==='json'），解析后再翻译，兼容历史快照里未带 display 的字段
+export function formatFieldValue(field) {
+  let value = field.value
+  if (field.kind === 'json') {
+    try { value = JSON.parse(value) } catch { /* 解析失败时原样展示字符串 */ }
+  }
+  return formatValue(field.key, value)
 }
 const objectPaths = { TODO: '/todos/', CALENDAR: '/calendar/events/', NOTE: '/notes/', ASSET: '/assets/' }
 
@@ -75,9 +110,9 @@ async function describeSteps(steps) {
       }
     }
     const lines = Object.entries(fields).map(([key, value]) => ({
-      label: fieldLabels[key] || key, before: before && key in before ? valueLabel(before[key]) : null, after: valueLabel(value),
+      label: fieldLabels[key] || key, before: before && key in before ? formatValue(key, before[key]) : null, after: formatValue(key, value),
     }))
-    if (changes && args.scope) lines.unshift({ label: '修改范围', before: null, after: valueLabel(args.scope) })
+    if (changes && args.scope) lines.unshift({ label: '修改范围', before: null, after: formatValue('scope', args.scope) })
     return { stepId: step.stepId, action: step.action, target: before?.title || before?.displayName, lines }
   }))
 }
@@ -129,7 +164,7 @@ export const useAiStore = defineStore('ai', {
     attachment: null, input: null, clarificationPrompt: '', questions: [],
     historyAccount: null, candidates: [], editingCandidates: false, previewIntent: null,
     undoDraft: null, taskError: '', pollVersion: 0,
-    verifyNotice: null, historyViewId: null, highlightedStepIds: [],
+    historyViewId: null,
     sessions: [], activeSessionId: null,
     // 新建会话的进行中标志与冷却截止时间：随 store 实例隔离，避免跨调用泄漏
     _newSessionRunning: false, _newSessionCooldownUntil: 0,
@@ -154,7 +189,7 @@ export const useAiStore = defineStore('ai', {
     async _loadHistory(account) {
       // 账号已加载且当前会话已就绪时跳过，避免覆盖内存中正在进行的对话
       if (this.historyAccount === account && this.activeSessionId) return
-      if (this.historyAccount) { clearThinkingTimers(); clearVerifyTimer(); clearHighlightTimer(); this.pollVersion += 1; this.$reset() }
+      if (this.historyAccount) { clearThinkingTimers(); this.pollVersion += 1; this.$reset() }
       this.historyAccount = account
       if (!globalThis.indexedDB) return
       try {
@@ -208,9 +243,6 @@ export const useAiStore = defineStore('ai', {
     onLogout() {
       globalThis.sessionStorage?.removeItem(ENTRY_SEEDED_KEY)
       clearThinkingTimers()
-      clearVerifyTimer()
-      clearHighlightTimer()
-      this.highlightedStepIds = []
       this.pollVersion += 1
     },
 
@@ -279,8 +311,6 @@ export const useAiStore = defineStore('ai', {
       // 竞态令牌：快速连点多条会话时，仅最后一次读取结果生效，防止旧会话快照覆盖新会话
       const token = ++switchToken
       clearThinkingTimers()
-      clearVerifyTimer()
-      clearHighlightTimer()
       this.pollVersion += 1
       this.thinking = false
       this.taskLoading = false
@@ -295,8 +325,6 @@ export const useAiStore = defineStore('ai', {
         this.candidates = []
         this.editingCandidates = false
         this.historyViewId = null
-        this.verifyNotice = null
-        this.highlightedStepIds = []
         this.clarificationPrompt = ''
         this.questions = Array.isArray(data.questions) ? data.questions : []
         this.input = null
@@ -521,9 +549,6 @@ export const useAiStore = defineStore('ai', {
       if (!plan?.id) {
         if (!this.currentPlan) this.currentPlan = { instruction: '' }
         this.historyViewId = null
-        this.verifyNotice = null
-        clearHighlightTimer()
-        this.highlightedStepIds = []
         if (!this.task) {
           this.task = { task: this.currentPlan, steps: [], operation: null }
         }
@@ -531,37 +556,16 @@ export const useAiStore = defineStore('ai', {
       }
       if (viewingHistory) this.historyViewId = planId
       else this.historyViewId = null
-      this.verifyNotice = null
-      clearHighlightTimer()
-      this.highlightedStepIds = []
       this.task = viewingHistory || !(this.task?.operation?.id === plan.id)
         ? { task: plan, steps: [], operation: null }
         : this.task
       await this.withTaskRequest(async () => {
-        const before = this.task?.operation
-          ? { phase: this.task.operation.phase, statuses: new Map(this.task.steps.map(step => [step.id, step.status])) }
-          : null
         const result = await request(operationPath(plan.id))
         // 历史计划用接口返回构造只读视图；当前计划需保持 currentPlan 引用以匹配守卫
         const viewPlan = viewingHistory
           ? { id: plan.id, instruction: result.instruction || this.currentPlan?.instruction || '' }
           : this.currentPlan
         this.task = taskData(result, viewPlan)
-        const nowSteps = this.task.steps.map(step => step.status)
-        const changed = !before || before.phase !== result.phase ||
-          JSON.stringify([...before.statuses.values()]) !== JSON.stringify(nowSteps)
-        // 仅当前任务的手动刷新做步骤级高亮：历史视图是跨计划对比，before 已被重置为空，高亮会误判
-        const changedIds = (!viewingHistory && before)
-          ? this.task.steps.filter(step => before.statuses.get(step.id) !== step.status).map(step => step.id)
-          : []
-        this.setHighlightedSteps(changedIds)
-        if (['RUNNING', 'RECONCILING'].includes(result.phase)) {
-          this.setVerifyNotice('计划仍在执行中，已刷新到最新进度', 'running')
-        } else if (changed) {
-          this.setVerifyNotice(changedIds.length ? `已刷新，${changedIds.length} 个步骤结果有更新` : '已刷新，结果有更新', 'success')
-        } else {
-          this.setVerifyNotice('已是最新结果，无变化', 'info')
-        }
       })
       // 仅对当前计划补全旧版对话里缺失的详情快照
       if (!viewingHistory) {
@@ -623,28 +627,9 @@ export const useAiStore = defineStore('ai', {
       this.persistChat()
     },
 
-    /** 展示刷新结果的瞬时反馈，4 秒后自动消失 */
-    setVerifyNotice(text, tone = 'info') {
-      this.verifyNotice = { text, tone }
-      clearVerifyTimer()
-      verifyTimer = setTimeout(() => { this.verifyNotice = null }, 4000)
-    },
-
-    /** 手动刷新后高亮发生状态变更的步骤，5 秒后自动消退 */
-    setHighlightedSteps(ids) {
-      clearHighlightTimer()
-      this.highlightedStepIds = ids.length ? [...ids] : []
-      if (ids.length) {
-        highlightTimer = setTimeout(() => { this.highlightedStepIds = [] }, 5000)
-      }
-    },
-
     /** 从历史计划视图返回当前任务 */
     returnToCurrent() {
       this.historyViewId = null
-      this.verifyNotice = null
-      clearHighlightTimer()
-      this.highlightedStepIds = []
       if (this.currentPlan?.id) this.openTask()
       else this.task = null
     },
@@ -664,17 +649,12 @@ export const useAiStore = defineStore('ai', {
     closeTask() {
       this.task = null
       this.undoDraft = null
-      clearHighlightTimer()
-      this.highlightedStepIds = []
     },
 
     async withTaskRequest(action) {
       if (this.taskLoading) return
       this.taskLoading = true
       this.taskError = ''
-      this.verifyNotice = null
-      clearHighlightTimer()
-      this.highlightedStepIds = []
       try { await action() } catch (error) {
         this.taskError = error.message
       } finally { this.taskLoading = false }
