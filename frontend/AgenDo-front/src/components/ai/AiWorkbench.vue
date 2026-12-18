@@ -217,6 +217,7 @@ watch(
           :auto-open-id="autoOpenMessageId"
           :editing-candidates="ai.editingCandidates"
           @pick="(text) => (ai.draft = text)"
+          @send="(text) => ai.send(text)"
           @typing="onTyping"
           @typed="(id) => ai.markStreamed(id)"
         >

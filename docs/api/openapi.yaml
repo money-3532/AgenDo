@@ -2438,7 +2438,7 @@ paths:
     post:
       tags: ["Agent"]
       summary: "分析临时输入"
-      description: "只返回候选或问题，来源不写入业务对象。\n\nAPI-42"
+      description: "只返回候选或问题，来源不写入业务对象。同一 interactionId 下的待办多命中澄清会短期保留候选目标，用户回复确认、全部、序号或标题时直接生成候选；用户明确要求批量处理时，同模板待办候选会一次补齐并按完成状态筛选。\n\nAPI-42"
       operationId: "analyzeInput"
       parameters:
         - name: "X-CSRF-Token"

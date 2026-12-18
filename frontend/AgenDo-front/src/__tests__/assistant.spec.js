@@ -65,6 +65,36 @@ it('用日历接口数据回答今天下午三点有什么事情', async () => {
   expect(ai.messages.at(-1).text).toContain('15:00')
 })
 
+it('生成候选前展示模型对批量处理范围的说明', async () => {
+  setActivePinia(createPinia())
+  vi.stubGlobal('fetch', vi.fn(async (url) => {
+    if (url.endsWith('/session')) return Response.json({ csrfToken: 'test' })
+    if (url.endsWith('/agent/analyze')) {
+      return Response.json({
+        kind: 'CANDIDATES',
+        analysisText: '已为全部 7 项未完成待办生成候选操作。',
+        candidates: [{
+          clientId: 'todo-11',
+          action: 'TODO_UPDATE',
+          draft: { id: '11', revision: '1', changes: { priority: 'IMPORTANT' } },
+        }],
+      })
+    }
+    throw new Error('unexpected request: ' + url)
+  }))
+  const ai = useAiStore()
+  await ai.send('把未完成的作业待办全部调到下周一')
+  expect(ai.messages.at(-2)).toMatchObject({
+    role: 'ai',
+    text: '已为全部 7 项未完成待办生成候选操作。',
+  })
+  expect(ai.messages.at(-1)).toMatchObject({
+    role: 'ai',
+    text: '已整理候选操作，可逐项核对后预览。',
+  })
+  expect(ai.candidates).toHaveLength(1)
+})
+
 it('展示操作分析接口返回的自然语言 message', async () => {
   setActivePinia(createPinia())
   const requests = []

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, onUnmounted } from 'vue'
+import { computed, ref, watch, onUnmounted } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { formatTime } from '@/utils/date'
 
@@ -10,7 +10,7 @@ const props = defineProps({
   autoOpenId: { type: [Number, String], default: null },
   editingCandidates: { type: Boolean, default: false },
 })
-const emit = defineEmits(['pick', 'typing', 'typed'])
+const emit = defineEmits(['pick', 'send', 'typing', 'typed'])
 
 const PLAN_TEXT = '已生成执行计划，请核对后确认。'
 const CANDIDATE_TEXT = '已整理候选操作，可逐项核对后预览。'
@@ -61,6 +61,11 @@ const prompts = [
 ]
 
 const timeLabel = (value) => formatTime(value)
+
+/** 后端给多项匹配澄清会明确提示可回复“全部”，此时提供直接发送的确认入口 */
+const offersSelectAll = computed(() =>
+  props.questions.some((question) => /回复[“"]全部/.test(question?.text || '')),
+)
 
 /* ---------- AI 回答逐字打字效果 ---------- */
 // 每条消息已显示的字符数，键为消息 id 的字符串形式
@@ -240,6 +245,15 @@ const isMessageTyping = (message) => {
     <div v-if="questions.length" class="questions">
       <span class="questions__label">需要你补充</span>
       <p v-for="question in questions" :key="question.id">{{ question.text }}</p>
+      <button
+        v-if="offersSelectAll"
+        class="questions__reply"
+        type="button"
+        :disabled="thinking"
+        @click="$emit('send', '全部')"
+      >
+        全部处理
+      </button>
     </div>
 
     <div v-if="thinking" class="message message--ai">
@@ -511,5 +525,24 @@ const isMessageTyping = (message) => {
   font-size: var(--font-size-10);
   line-height: 1.6;
   color: var(--color-ai-button-text);
+  white-space: pre-line;
+}
+
+.questions__reply {
+  padding: var(--space-6) var(--space-12);
+  border: 1px solid var(--color-border-selected);
+  border-radius: var(--radius-full);
+  background: var(--color-bg-card);
+  font-size: var(--font-size-10);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-ai-button-text);
+}
+
+.questions__reply:hover:not(:disabled) {
+  background: var(--color-ai-button-bg);
+}
+
+.questions__reply:disabled {
+  opacity: 0.55;
 }
 </style>

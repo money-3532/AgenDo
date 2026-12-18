@@ -96,6 +96,11 @@ public final class PhasePorts {
                                  List<ConfirmedResult> recentResults) {
             return analyze(actor, prompt, source);
         }
+
+        default Analysis analyze(SessionActor actor, UUID interactionId, String prompt, Optional<ExtractedSource> source,
+                                 List<ConfirmedResult> recentResults) {
+            return analyze(actor, prompt, source, recentResults);
+        }
     }
 
     public interface ConfirmedStepExecutor {

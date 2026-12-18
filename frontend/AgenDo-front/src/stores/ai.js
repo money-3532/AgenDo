@@ -468,6 +468,8 @@ export const useAiStore = defineStore('ai', {
         this.previewIntent = null
         this.undoDraft = null
         this.taskError = ''
+        const summary = String(analysis.analysisText || '').trim()
+        if (summary && summary !== '已整理候选操作，可逐项核对后预览。') this.pushMessage('ai', summary)
         this.pushMessage('ai', '已整理候选操作，可逐项核对后预览。', {
           detail: { kind: 'candidates', candidates: JSON.parse(JSON.stringify(this.candidates)) },
         })

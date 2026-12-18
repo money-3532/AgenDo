@@ -72,6 +72,22 @@ class DeepSeekStructuredModelClientTest {
     }
 
     @Test
+    void instructsTheModelToExpandAllMatchesAndPreferTheLatestSupplement() {
+        respond(CANDIDATE);
+        client(Duration.ofSeconds(3)).analyze(new StructuredModelClient.Input(
+                "把作业待办全部移到下周一", Optional.empty()), query -> fail("不应搜索"));
+        var system = requests.remove().path("messages").path(0).path("content").asString();
+        assertTrue(system.contains("必须为每个对象各生成一条候选"));
+        assertTrue(system.contains("以最后一段补充为准"));
+        assertTrue(system.contains("不得声称缺少可操作标识"));
+        assertTrue(system.contains("后端会在候选前插入选择步骤"));
+        assertTrue(system.contains("不能依赖历史文字"));
+        assertTrue(system.contains("不要反问用户是哪一天"));
+        assertTrue(system.contains("不能只生成一部分"));
+        assertTrue(system.contains("不要询问哪些事项已完成或未完成"));
+    }
+
+    @Test
     void passesConfirmedTargetsAsStructuredContext() {
         respond(CANDIDATE);
         var context = new agendo.common.contract.PhasePorts.ConfirmedResult(

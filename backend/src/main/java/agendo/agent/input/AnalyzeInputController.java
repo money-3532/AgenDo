@@ -69,7 +69,7 @@ public class AnalyzeInputController {
             try {
                 var recentResults = body.has("previousOperationId")
                         ? operations.confirmedResults(actor, uuid(body.path("previousOperationId"))) : List.<agendo.common.contract.PhasePorts.ConfirmedResult>of();
-                result = provider.analyze(actor, prompt, source, recentResults);
+                result = provider.analyze(actor, interaction, prompt, source, recentResults);
             } catch (agendo.operation.governance.service.OperationPlanService.Problem failure) {
                 return error(failure.status(), failure.code(), failure.getMessage());
             } catch (agendo.agent.execution.StructuredModelClient.Unavailable failure) {
